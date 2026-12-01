@@ -5,6 +5,8 @@ personal contacts or another chat. Read and compare the source of saved
 Stagirite daily batches against the owner's durable workspace preference.
 """
 
+PILOT_RUN_TASK = "neonia_v85_scan_run"
+
 CANDIDATE_POLICY_VERSION = "network-non-ai-v2"
 
 

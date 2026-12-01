@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -38,6 +39,8 @@ from vk_quality_daily import ensure_quality_vk_assignments
 
 from vk_scout import (
     _sb_post as _insert_vk_row,
+    _vk_request_token,
+    _vk_public_read,
     VKScoutError,
     ensure_daily_vk_assignments,
     load_today_vk_assignments,
@@ -258,20 +261,9 @@ def _load_target_profiles(member_ids: list[int]) -> dict[int, dict[str, Any]]:
             version = approved.get("version")
             if not isinstance(summary, str) or not summary.strip() or type(version) is not int or version < 1:
                 raise ValueError("Invalid approved marketing core")
-            result[owner_id] = {
-                "marketing_project_id": core_project,
-                "marketing_passport_version": version,
-                "approved_marketing_core": summary,
-                "segments": [
-                    {"role": "client", "title": "Клиент по утверждённому ядру",
-                     "required_public_evidence": ["Публичное подтверждение профессиональной деятельности, соответствующей портрету клиента в утверждённом ядре"],
-                     "exclusions": []},
-                    {"role": "partner", "title": "Потенциальный партнёр по утверждённому ядру",
-                     "required_public_evidence": ["Публичное подтверждение деловой деятельности, соответствующей портрету партнёра в утверждённом ядре"],
-                     "exclusions": []},
-                ],
-                "instructions": "Применяй весь утверждённый текст, включая критерии и исключения. Не предполагай готовность купить или стать партнёром. Приоритет сетевикам. Незнание ИИ не исключает человека.",
-            }
+            from neonia_delegation_policy import approved_core_target
+
+            result[owner_id] = approved_core_target(core_project, version, summary)
             _log(f"{owner_id}: используется утверждённое маркетинговое ядро версии {version}")
         except (requests.RequestException, KeyError, TypeError, ValueError, RuntimeError):
             result.pop(owner_id, None)
@@ -550,7 +542,18 @@ def _score_until_daily_five(
     return {**prepared, "passed_threshold": total_passed, "created": total_created}, total_analyzed, best_score
 
 
-def top_up_vk_owner_now(
+@contextmanager
+def _isolated_vk_access():
+    scope = _vk_request_token.set("")
+    public = _vk_public_read.set(False)
+    try:
+        yield
+    finally:
+        _vk_public_read.reset(public)
+        _vk_request_token.reset(scope)
+
+
+def _existing_top_up_vk_owner_now(
     owner_id: int,
     member_code: str,
     *,
@@ -696,6 +699,182 @@ def top_up_vk_owner_now(
         "best_score": best_score,
         "message": str(prepared.get("message") or "").strip(),
         "scan_found": int(scan_result.get("candidates_found") or 0),
+        "author_walls_read": int(scan_result.get("author_walls_read") or 0),
+        "scan_exclusions": scan_result.get("scan_exclusions") or {},
+        **control_stats,
+    }
+
+
+@_isolated_vk_access()
+def top_up_vk_owner_now(
+    owner_id: int,
+    member_code: str,
+    *,
+    daily_limit: int = 5,
+    min_score: int = 50,
+    analysis_limit: int = 30,
+    control_search: bool = False,
+    require_delegation: bool = False,
+    source_offsets: dict | None = None,
+) -> dict[str, Any]:
+    """Run the Director's isolated pilot or the existing manual route."""
+    if not require_delegation:
+        return _existing_top_up_vk_owner_now(
+            owner_id, member_code, daily_limit=daily_limit, min_score=min_score,
+            analysis_limit=analysis_limit, control_search=control_search,
+        )
+    owner_id = int(owner_id)
+    member_code = str(member_code or "").strip()
+
+    if control_search and (owner_id != PILOT_OWNER or _env("NEONIA_VK_CONTROL_OWNER") != str(owner_id)):
+        raise VKScoutError("Контрольный поиск доступен только владельцу пилота.")
+
+    if require_delegation:
+        from neonia_delegation_policy import require_pilot_core
+
+        if control_search:
+            raise ValueError("Платный контроль несовместим с бесплатным пилотом.")
+        target_profile = require_pilot_core(owner_id)
+    else:
+        target_profile = _load_target_profiles([owner_id]).get(owner_id)
+    if not target_profile:
+        raise VKScoutError("Не найден сохранённый живой портрет ЦА.")
+    if (control_search or require_delegation) and not approved_for_owner(owner_id, target_profile):
+        raise VKScoutError("Для контрольного запроса нужно утверждённое ядро по задаче №126.")
+
+    sources = load_vk_sources(owner_id)
+    if not sources and not approved_for_owner(owner_id, target_profile):
+        raise VKScoutError("Нет активных VK-источников.")
+
+    service_access_token = _env("VK_SERVICE_TOKEN")
+
+    service_mode = _env("VK_SCOUT_SERVICE_MODE").casefold() in {"1", "true", "yes", "on"}
+    if require_delegation:
+        _vk_public_read.set(True)
+        _vk_request_token.set(service_access_token)
+    elif service_mode and service_access_token and not approved_for_owner(owner_id, target_profile):
+        _vk_request_token.set(service_access_token)
+    else:
+        try:
+            _vk_request_token.set(get_valid_vk_scout_access_token(owner_id))
+        except VKScoutOAuthError:
+            if not service_access_token:
+                raise VKScoutError("Нет рабочего VK-токена для добора.")
+            _vk_request_token.set(service_access_token)
+
+    # Сначала используем уже сохранённый большой пул. Кнопка «Добрать»
+    # не должна ждать VK API, если в базе уже есть тысячи профилей.
+    prepared, analyzed_total, best_score = _score_until_daily_five(
+        owner_id,
+        member_code,
+        target_profile,
+        daily_limit=max(1, min(5, int(daily_limit))),
+        min_score=max(0, min(100, int(min_score))),
+        analysis_limit=max(5, min(100, int(analysis_limit))),
+        max_rounds=200,
+        allow_paid=not control_search,
+    )
+    scan_result = {"candidates_found": 0}
+    if _needs_more_candidates(prepared, target_profile, max(1, min(5, int(daily_limit)))):
+        try:
+            scan_result = scan_vk_sources(
+                owner_id,
+                per_source=1000,
+                max_sources=10 if approved_for_owner(owner_id, target_profile) else min(10 if control_search else 5, len(sources)),
+                include_active_context=True,
+                **({"source_offsets": source_offsets} if source_offsets is not None else {}),
+                **({"expanded": True} if approved_for_owner(owner_id, target_profile) else {}),
+                **({"include_author_posts": True} if control_search or (owner_id == 235805138 and target_profile.get("approved_marketing_core")) else {}),
+            )
+        except Exception as exc:
+            detail = type(exc).__name__ if require_delegation else str(exc)
+            _log(f"{owner_id}: обновление VK отложено; работаю из сохранённого пула: {detail}")
+            scan_result = {"candidates_found": 0, "errors": [detail]}
+        if int(scan_result.get("candidates_found") or 0) > 0 and not control_search:
+            prepared2, analyzed2, best2 = _score_until_daily_five(
+                owner_id,
+                member_code,
+                target_profile,
+                daily_limit=max(1, min(5, int(daily_limit))),
+                min_score=max(0, min(100, int(min_score))),
+                analysis_limit=max(5, min(100, int(analysis_limit))),
+                max_rounds=200,
+                priority_ids=[
+                    int(x) for x in (scan_result.get("active_context_ids") or [])
+                    if str(x).isdigit()
+                ],
+            )
+            prepared = {
+                **prepared2,
+                "passed_threshold": int(prepared.get("passed_threshold") or 0)
+                + int(prepared2.get("passed_threshold") or 0),
+                "created": int(prepared.get("created") or 0) + int(prepared2.get("created") or 0),
+            }
+            analyzed_total += analyzed2
+            if best2 is not None:
+                best_score = best2 if best_score is None else max(best_score, best2)
+    control_stats = {}
+    if control_search and _needs_more_candidates(prepared, target_profile, daily_limit):
+        reservations = _sb_get("neonia_vk_control_reservations", {
+            "select": "run_id", "run_id": f"eq.{CONTROL_RUN_ID}", "limit": 1,
+        })
+        if reservations:
+            raise VKScoutError("Разрешённый контрольный запрос уже зарезервирован.")
+        assessor = cloud_vk_assessor(
+            requests, owner_id, _required_env("OPENAI_API_KEY"),
+            lambda claim: _insert_vk_row("neonia_vk_control_reservations", claim),
+            control_stats,
+        )
+        scored = score_vk_candidates(
+            owner_id, target_profile,
+            ask_openai_fn=lambda instructions, prompt: _extract_response_text(assessor(instructions, prompt)),
+            limit=30, batch_size=30, reanalyze_exhausted=False, min_score=min_score,
+            priority_ids=scan_result.get("active_context_ids"),
+        )
+        analyzed_total += int(scored.get("analyzed") or 0)
+        first_created = int(prepared.get("created") or 0)
+        version = target_profile.get("marketing_passport_version")
+        version_filter = {"passport_version": version, "marketing_project_id": target_profile["marketing_project_id"]} if version is not None else {}
+        if approved_for_owner(owner_id, target_profile):
+            version_filter["expanded"] = True
+        prepared = ensure_quality_vk_assignments(owner_id, member_code, limit=5, min_score=min_score, **version_filter)
+        prepared["created"] = first_created + int(prepared.get("created") or 0)
+        prepared["passed_threshold"] = int(scored.get("passed_threshold") or 0)
+        best_score = scored.get("best_score")
+
+    diagnostics = prepared.get("diagnostics") or {}
+    if prepared.get("complete"):
+        reason = ""
+    elif scan_result.get("errors"):
+        reason = "Обновление источников VK завершилось с ошибкой."
+    elif diagnostics.get("insert_errors"):
+        reason = "При сохранении карточек произошла ошибка. Подробности в журнале worker."
+    elif prepared.get("paid_search_blocked"):
+        reason = "Платный анализ остановлен действующим ограничением расходов. Новая пятёрка не подтверждена."
+    elif analyzed_total == 0:
+        reason = "За этот запуск не найдено новых профилей, доступных для оценки."
+    elif diagnostics.get("awaiting_contact_confirmation"):
+        reason = "Квалифицированные VK-карточки ожидают проверки прав контакта для этого кабинета."
+    elif diagnostics.get("eligible_attempts"):
+        reason = "Часть подходящих профилей не удалось выдать."
+    else:
+        reason = "В проверенных профилях не хватило кандидатов, прошедших порог и правила выдачи."
+    return {
+        "reason": reason,
+        "ok": True,
+        "count": int(prepared.get("count") or len(prepared.get("assignments") or [])),
+        "complete": bool(prepared.get("complete")),
+        "created": int(prepared.get("created") or 0),
+        "analyzed": int(analyzed_total),
+        "passed_threshold": int(prepared.get("passed_threshold") or 0),
+        "best_score": best_score,
+        "message": str(prepared.get("message") or "").strip(),
+        "scan_found": int(scan_result.get("candidates_found") or 0),
+        "scan_stages": scan_result.get("stages") or {},
+        "source_offsets": scan_result.get("source_offsets", source_offsets or {}),
+        "scan_errors": scan_result.get("errors") or [],
+        "manual_review": scan_result.get("manual_review") or [],
+        "scan_saved": int(scan_result.get("candidates_saved") or 0),
         "author_walls_read": int(scan_result.get("author_walls_read") or 0),
         "scan_exclusions": scan_result.get("scan_exclusions") or {},
         **control_stats,

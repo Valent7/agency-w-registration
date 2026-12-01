@@ -15,11 +15,12 @@ import hashlib
 import json
 import os
 import re
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 from neonia_candidate_policy import BUSINESS_GATE_RULES, apply_business_gate
 
-from neonia_delegation_policy import approved_for_owner, read_owner_policy, vk_delegation_proof
+from neonia_delegation_policy import PILOT_CORE_VERSION, approved_for_owner, delegation_hint, read_owner_policy, vk_delegation_proof
 from neonia_network_proof import NETWORK_TOPIC, network_only, vk_network_proof
 import requests
 
@@ -30,6 +31,13 @@ except Exception:  # worker mode
 
 UTC = timezone.utc
 VK_API_URL = "https://api.vk.com/method"
+_vk_request_token = ContextVar("vk_request_token", default="")
+_vk_public_read = ContextVar("vk_public_read", default=False)
+VK_PUBLIC_READ_METHODS = frozenset({
+    "groups.search", "groups.getById", "utils.resolveScreenName", "users.get",
+    "wall.get", "wall.getById", "wall.getComments",
+})
+
 VK_PROFILE_FIELDS = (
     "city",
     "country",
@@ -71,11 +79,11 @@ def _secret(name: str, default: str = "") -> str:
     return str(os.getenv(name, default) or default).strip()
 
 
-def _config() -> dict[str, str]:
+def _config(*, require_vk: bool = True) -> dict[str, str]:
     cfg = {
         "supabase_url": _secret("SUPABASE_URL").rstrip("/"),
         "supabase_key": _secret("SUPABASE_SECRET_KEY") or _secret("SUPABASE_SERVICE_ROLE_KEY"),
-        "vk_token": (_secret("VK_SCOUT_ACCESS_TOKEN") or _secret("VK_SERVICE_TOKEN") or _secret("VK_ACCESS_TOKEN")),
+        "vk_token": (_vk_request_token.get() or _secret("VK_SCOUT_ACCESS_TOKEN") or _secret("VK_SERVICE_TOKEN") or _secret("VK_ACCESS_TOKEN")),
         "vk_group_id": (_secret("VK_GROUP_ID", "241237638").lstrip("-") or "241237638"),
         "vk_api_version": _secret("VK_API_VERSION", "5.199") or "5.199",
     }
@@ -84,7 +92,7 @@ def _config() -> dict[str, str]:
         for label, value in (
             ("SUPABASE_URL", cfg["supabase_url"]),
             ("SUPABASE_SECRET_KEY", cfg["supabase_key"]),
-            ("VK_SCOUT_ACCESS_TOKEN / VK_SERVICE_TOKEN / VK_ACCESS_TOKEN", cfg["vk_token"]),
+            ("VK_SCOUT_ACCESS_TOKEN / VK_SERVICE_TOKEN / VK_ACCESS_TOKEN", cfg["vk_token"] or not require_vk),
         )
         if not value
     ]
@@ -94,7 +102,7 @@ def _config() -> dict[str, str]:
 
 
 def _sb_headers(prefer: str | None = None) -> dict[str, str]:
-    cfg = _config()
+    cfg = _config(require_vk=False)
     headers = {
         "apikey": cfg["supabase_key"],
         "Authorization": f"Bearer {cfg['supabase_key']}",
@@ -106,7 +114,7 @@ def _sb_headers(prefer: str | None = None) -> dict[str, str]:
 
 
 def _sb_get(table: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    cfg = _config()
+    cfg = _config(require_vk=False)
     response = requests.get(
         f"{cfg['supabase_url']}/rest/v1/{table}",
         headers=_sb_headers(),
@@ -124,13 +132,15 @@ def _sb_post(
     payload: dict[str, Any] | list[dict[str, Any]],
     *,
     on_conflict: str = "",
+    ignore_duplicates: bool = False,
 ) -> list[dict[str, Any]]:
-    cfg = _config()
+    cfg = _config(require_vk=False)
     url = f"{cfg['supabase_url']}/rest/v1/{table}"
     prefer = "return=representation"
     if on_conflict:
         url += f"?on_conflict={on_conflict}"
-        prefer = "resolution=merge-duplicates,return=representation"
+        resolution = "ignore-duplicates" if ignore_duplicates else "merge-duplicates"
+        prefer = f"resolution={resolution},return=representation"
     response = requests.post(
         url,
         headers=_sb_headers(prefer),
@@ -146,7 +156,7 @@ def _sb_post(
 def _sb_patch(
     table: str, filters: dict[str, Any], payload: dict[str, Any], *, return_rows: bool = False,
 ) -> list[dict[str, Any]] | None:
-    cfg = _config()
+    cfg = _config(require_vk=False)
     response = requests.patch(
         f"{cfg['supabase_url']}/rest/v1/{table}",
         headers=_sb_headers("return=representation" if return_rows else "return=minimal"),
@@ -160,13 +170,20 @@ def _sb_patch(
 
 
 def _vk_api(method: str, **params: Any) -> Any:
-    cfg = _config()
+    if _vk_public_read.get() and method not in VK_PUBLIC_READ_METHODS:
+        raise VKScoutError(f"VK service route does not allow {method}")
+    token = _vk_request_token.get()
+    if not token and not _vk_public_read.get():
+        token = _secret("VK_SCOUT_ACCESS_TOKEN") or _secret("VK_SERVICE_TOKEN") or _secret("VK_ACCESS_TOKEN")
+    if not token:
+        raise VKScoutError("No VK credential for this route")
+    version = _secret("VK_API_VERSION", "5.199") or "5.199"
     response = requests.post(
         f"{VK_API_URL}/{method}",
         data={
             **params,
-            "access_token": cfg["vk_token"],
-            "v": cfg["vk_api_version"],
+            "access_token": token,
+            "v": version,
         },
         timeout=45,
     )
@@ -239,6 +256,7 @@ def search_vk_communities(
     *,
     queries: Iterable[str] | None = None,
     limit: int = 10,
+    stop_on_permission_error: bool = False,
 ) -> list[dict[str, Any]]:
     """Неония ищет новые открытые VK-сообщества и ничего не подключает сама."""
     owner_id = int(owner_id)
@@ -281,6 +299,10 @@ def search_vk_communities(
                 count=20,
             )
         except Exception as exc:
+            if stop_on_permission_error and re.search(
+                r"groups\.search: (?:5|6|9|15|29)\b|HTTP 429\b", str(exc),
+            ):
+                raise
             api_errors.append(f"{query}: {exc}")
             continue
         successful_queries += 1
@@ -944,6 +966,8 @@ def fetch_vk_active_commenters(
     post_limit: int = 12,
     comment_limit: int = 100,
     max_people: int = 250,
+    content_first: bool = False,
+    post_offset: int = 0,
 ) -> dict[str, Any]:
     """Fallback source: active human authors from public community discussions.
 
@@ -955,15 +979,23 @@ def fetch_vk_active_commenters(
         "wall.get",
         owner_id=-abs(cid),
         count=max(1, min(25, int(post_limit))),
+        **({"offset": post_offset} if post_offset else {}),
     )
     wall = wall if isinstance(wall, dict) else {}
     posts = wall.get("items") or []
+    page_count = len(posts)
+    comment_errors = 0
 
     user_ids: list[int] = []
     seen: set[int] = set()
     comment_samples: dict[int, list[str]] = {}
     comment_activity_at: dict[int, int] = {}
     dated_comments: dict[int, list[dict]] = {}
+    if content_first:
+        now = int(datetime.now(UTC).timestamp())
+        posts = [post for post in posts if isinstance(post, dict)
+                 and type(post.get("date")) is int and 0 <= now - post["date"] <= 30 * 86400]
+        posts.sort(key=lambda post: (not delegation_hint(post.get("text")), -post["date"]))
     for post in posts:
         if not isinstance(post, dict):
             continue
@@ -973,22 +1005,38 @@ def fetch_vk_active_commenters(
             continue
         if post_id <= 0:
             continue
+        if content_first and not post.get("copy_history"):
+            author = post.get("from_id")
+            text = str(post.get("text") or "").strip()
+            if type(author) is int and author > 0 and text:
+                dated_comments.setdefault(author, []).append({
+                    "text": text[:1200], "timestamp": post["date"],
+                    "url": f"https://vk.com/wall-{abs(cid)}_{post_id}",
+                })
+                comment_activity_at[author] = max(comment_activity_at.get(author, 0), post["date"])
+                if author not in seen and len(user_ids) < max_people:
+                    seen.add(author)
+                    user_ids.append(author)
         try:
             comments = _vk_api(
                 "wall.getComments",
                 owner_id=-abs(cid),
                 post_id=post_id,
                 count=max(1, min(100, int(comment_limit))),
+                **({"sort": "desc"} if content_first else {}),
                 extended=1,
                 fields=",".join(VK_PROFILE_FIELDS),
             )
-        except Exception:
+        except Exception as exc:
+            if content_first and re.search(r"(?:wall\.getComments: (?:5|6|9|29)\b|HTTP 429\b)", str(exc)):
+                raise
+            comment_errors += 1
             continue
         comments = comments if isinstance(comments, dict) else {}
 
         # extended=1 normally returns profile objects; prefer them because this
         # avoids an extra API request and keeps the data source explicitly public.
-        for row in comments.get("profiles") or []:
+        for row in (() if content_first else comments.get("profiles") or []):
             if not isinstance(row, dict):
                 continue
             try:
@@ -1015,6 +1063,8 @@ def fetch_vk_active_commenters(
                 comment_ts = int(row.get("date") or 0)
             except (TypeError, ValueError):
                 comment_ts = 0
+            if content_first and (not comment_ts or not 0 <= now - comment_ts <= 30 * 86400):
+                continue
             if comment_ts > comment_activity_at.get(uid, 0):
                 comment_activity_at[uid] = comment_ts
             comment_text = " ".join(str(row.get("text") or "").split()).strip()
@@ -1032,14 +1082,21 @@ def fetch_vk_active_commenters(
                 continue
             seen.add(uid)
             user_ids.append(uid)
-        if len(user_ids) >= max_people:
+        if len(user_ids) >= max_people and not content_first:
             break
+
+    if content_first:
+        prioritized = [uid for uid, records in dated_comments.items()
+                       if any(delegation_hint(record["text"]) for record in records)]
+        user_ids = list(dict.fromkeys(prioritized + user_ids))[:max_people]
 
     members: list[dict[str, Any]] = []
     if user_ids:
         try:
             profiles = enrich_vk_profiles(user_ids)
         except Exception:
+            if content_first:
+                raise
             profiles = []
         for item in profiles:
             if not isinstance(item, dict):
@@ -1071,6 +1128,9 @@ def fetch_vk_active_commenters(
         "returned_count": len(members),
         "members": members,
         "source_mode": "public_commenters",
+        "posts_read": page_count,
+        "comment_errors": comment_errors,
+        "next_post_offset": post_offset + page_count if posts and page_count >= post_limit else 0,
     }
 
 
@@ -1139,7 +1199,7 @@ def enrich_vk_profiles(user_ids: Iterable[int]) -> list[dict[str, Any]]:
     return result
 
 
-def save_vk_candidates(candidates: Iterable[dict[str, Any]]) -> int:
+def save_vk_candidates(candidates: Iterable[dict[str, Any]], *, insert_only: bool = False) -> int:
     payload = []
     for item in candidates:
         if not isinstance(item, dict) or not item.get("vk_user_id"):
@@ -1162,8 +1222,12 @@ def save_vk_candidates(candidates: Iterable[dict[str, Any]]) -> int:
     saved = 0
     for start in range(0, len(payload), 200):
         batch = payload[start:start + 200]
-        _sb_post("agency_vk_candidates", batch, on_conflict="vk_user_id")
-        saved += len(batch)
+        if insert_only:
+            rows = _sb_post("agency_vk_candidates", batch, on_conflict="vk_user_id", ignore_duplicates=True)
+            saved += len(rows)
+        else:
+            _sb_post("agency_vk_candidates", batch, on_conflict="vk_user_id")
+            saved += len(batch)
     return saved
 
 
@@ -1186,8 +1250,199 @@ def _read_vk_professional_posts(user_id: int, *, expanded: bool = False) -> list
             evidence.append({
                 "text": text[:1200], "timestamp": timestamp,
                 "url": f"https://vk.com/wall{user_id}_{post_id}",
+                "author_vk_id": user_id,
             })
     return sorted(evidence, key=lambda entry: entry["timestamp"], reverse=True)[:8]
+
+
+def scan_vk_delegation_sources(owner_id, *, max_sources=10, source_offsets=None):
+    """Discover and qualify public authors before persisting owner-scoped sources."""
+    configured = load_vk_sources(owner_id)
+    # Preserve disabled sources, even if provider search returns them again.
+    stored = _sb_get("agency_vk_sources", {
+        "owner_telegram_id": f"eq.{int(owner_id)}", "select": "community_id",
+    })
+    existing = {int(row["community_id"]) for row in [*stored, *configured]}
+    errors = []
+    discovered = []
+    try:
+        discovered = [
+            source for source in search_vk_communities(owner_id, queries=(
+                "ищем региональных представителей", "ищем бизнес партнёров",
+                "предприниматели деловые предложения", "обучение команды бизнес",
+            ), limit=12, stop_on_permission_error=True) if int(source["community_id"]) not in existing
+        ]
+    except (VKScoutError, requests.RequestException) as exc:
+        match = re.search(r"groups\.search: (\d+)\b|HTTP (429)\b", str(exc))
+        reason = next((value for value in match.groups() if value), "") if match else type(exc).__name__
+        errors.append(f"Обнаружение источников: {reason}")
+        if reason in {"5", "6", "9", "29", "429"}:
+            return {"errors": errors, "source_offsets": dict(source_offsets or {}), "stages": {}}
+    sources = discovered[:4] + configured[:max_sources]
+    from neonia_delegation_policy import manual_review_link
+
+    candidates = {}
+    review_links = {}
+    examined = set()
+    technical = set()
+    technical_exclusions = {}
+    evidence = set()
+    wall_deferred = set()
+    checked = 0
+    author_walls = set()
+    wall_reads = 0
+    posts_read = 0
+    offsets = dict(source_offsets or {})
+    wall_budget = 20 if source_offsets is not None else 0
+    walls_per_source = max(1, wall_budget // max(1, len(sources)))
+    resume_walls = dict(offsets.pop("wall_after", {}) or {})
+    for source in sources:
+        cid = int(source["community_id"])
+        cursor_key = str(cid)
+        previous_wall_id = resume_walls.get(cursor_key, 0)
+        resume_after = previous_wall_id
+        walls_for_source = 0
+        page_deferred = False
+        checked += 1
+        try:
+            page = fetch_vk_active_commenters(
+                source, post_limit=12, comment_limit=40, max_people=100, content_first=True,
+                **({"post_offset": offsets[str(cid)]} if offsets.get(str(cid)) else {}),
+            )
+            posts_read += page.get("posts_read", 0)
+            if page.get("comment_errors"):
+                errors.append(f"VK источник {cid}: ошибки чтения комментариев ({page['comment_errors']})")
+            qualified = []
+            rows = page.get("members") or []
+            for row in sorted(rows, key=lambda row: int(row["vk_user_id"])):
+                uid = int(row["vk_user_id"])
+                examined.add(uid)
+                raw = row.get("raw_profile") or {}
+                if raw.get("is_closed"):
+                    reason = "Нет открытого профиля"
+                elif not _vk_recent_activity(row)["active"]:
+                    reason = "Активность за 48 часов не подтверждена"
+                elif vk_excluded_profession(row):
+                    reason = "Профессия исключена из ЦА"
+                elif not _vk_public_read.get() and not row.get("can_write_private_message"):
+                    reason = "Личные сообщения закрыты"
+                else:
+                    reason = ""
+                if reason:
+                    technical_exclusions.setdefault(uid, reason)
+                    continue
+                technical.add(uid)
+                proof = vk_delegation_proof(row)
+                needs_wall = not proof and uid > previous_wall_id and uid not in author_walls
+                if needs_wall and walls_for_source < walls_per_source and len(author_walls) < wall_budget:
+                    author_walls.add(uid)
+                    walls_for_source += 1
+                    resume_after = uid
+                    try:
+                        posts = _read_vk_professional_posts(uid, expanded=True)
+                    except (VKScoutError, requests.RequestException) as exc:
+                        if re.search(r"wall\.get: (?:5|6|9|29)\b|HTTP 429\b", str(exc)):
+                            raise
+                        errors.append(f"VK личная стена: {type(exc).__name__}")
+                    else:
+                        wall_reads += 1
+                        row = {**row, "raw_profile": {**raw, "public_professional_posts": posts}}
+                        proof = vk_delegation_proof(row)
+                if proof:
+                    evidence.add(uid)
+                    qualified.append(row)
+                else:
+                    if needs_wall and uid not in author_walls and source_offsets is not None:
+                        wall_deferred.add(uid)
+                        page_deferred = True
+                    raw_evidence = row.get("raw_profile") or {}
+                    link = manual_review_link([
+                        *(raw_evidence.get("public_professional_comments") or []),
+                        *(raw_evidence.get("public_professional_posts") or []),
+                    ])
+                    if link and len(review_links) < 10:
+                        review_links.setdefault(uid, link)
+            if source_offsets is not None and not page.get("comment_errors"):
+                if page_deferred:
+                    resume_walls[cursor_key] = resume_after
+                else:
+                    offsets[cursor_key] = page.get("next_post_offset", 0)
+                    resume_walls.pop(cursor_key, None)
+            if qualified and cid not in existing:
+                upsert_vk_source(owner_id, cid, community_name=source.get("name") or "",
+                                 priority=40, note="Обнаружен по публичным деловым публикациям")
+                existing.add(cid)
+            for row in qualified:
+                candidates.setdefault(int(row["vk_user_id"]), row)
+        except (VKScoutError, requests.RequestException) as exc:
+            code = re.search(r"\b(?:wall\.get(?:Comments)?|users\.get): (\d+)\b|HTTP (429)\b", str(exc))
+            reason = next((value for value in code.groups() if value), "") if code else type(exc).__name__
+            errors.append(f"VK источник {cid}: {reason}")
+            if reason in {"5", "6", "9", "29", "429"}:
+                break
+    if candidates:
+        used = _used_vk_ids()
+        owned_sources = {int(row["community_id"]) for row in configured}
+        owned_sources.update(int(source["community_id"]) for source in discovered if int(source["community_id"]) in existing)
+        candidate_ids = list(candidates)
+        for start in range(0, len(candidate_ids), 100):
+            chunk = candidate_ids[start:start + 100]
+            known = _sb_get("agency_vk_candidates", {
+                "vk_user_id": "in.(" + ",".join(map(str, chunk)) + ")",
+                "select": "vk_user_id,source_community_id,last_enriched_at,raw_profile",
+            })
+            if _vk_public_read.get():
+                for previous in known:
+                    uid = int(previous["vk_user_id"])
+                    if uid in used or previous.get("source_community_id") not in owned_sources:
+                        continue
+                    fresh = candidates[uid]
+                    old_at = _parse_dt(previous.get("last_enriched_at"))
+                    new_at = _parse_dt(fresh.get("last_enriched_at"))
+                    if new_at is None or (old_at is not None and new_at <= old_at):
+                        continue
+                    prior_raw = previous.get("raw_profile") or {}
+                    _sb_patch(
+                        "agency_vk_candidates",
+                        {"vk_user_id": f"eq.{uid}", "source_community_id": f"eq.{previous['source_community_id']}",
+                         "last_enriched_at": f"eq.{previous['last_enriched_at']}" if old_at else "is.null"},
+                        {"raw_profile": {**prior_raw, **(fresh.get("raw_profile") or {})},
+                         "last_enriched_at": fresh["last_enriched_at"]},
+                    )
+            used.update(int(row["vk_user_id"]) for row in known
+                        if row.get("source_community_id") not in owned_sources)
+        candidates = {uid: row for uid, row in candidates.items() if uid not in used}
+    if _vk_public_read.get():
+        saved = save_vk_candidates(
+            ({**row, "can_write_private_message": None} for row in candidates.values()),
+            insert_only=True,
+        ) if candidates else 0
+    else:
+        saved = save_vk_candidates(candidates.values()) if candidates else 0
+    if resume_walls:
+        offsets["wall_after"] = resume_walls
+    exclusions = {}
+    for uid, reason in technical_exclusions.items():
+        if uid not in technical:
+            exclusions[reason] = exclusions.get(reason, 0) + 1
+    deferred = wall_deferred - evidence - author_walls
+    exclusions.update({
+        "Недостаточно публичных доказательств": len(technical - evidence - deferred),
+        "Лимит чтения личных стен": len(deferred),
+        "Повторы или другой владелец": len(evidence) - len(candidates),
+    })
+    return {
+        "sources_checked": checked, "sources_discovered": len(discovered),
+        "candidates_found": len(candidates), "candidates_saved": saved,
+        "active_context_ids": list(candidates), "author_walls_read": wall_reads,
+        "source_offsets": offsets,
+        "stages": {"profiles": len(examined), "technical": len(technical),
+                   "evidence": len(evidence), "new_candidates": len(candidates),
+                   "posts_read": posts_read, "author_walls_attempted": len(author_walls)},
+        "scan_exclusions": exclusions,
+        "manual_review": list(dict.fromkeys(link for uid, link in review_links.items() if uid not in evidence)),
+        "errors": errors,
+    }
 
 
 def scan_vk_sources(
@@ -1198,7 +1453,10 @@ def scan_vk_sources(
     include_active_context: bool = False,
     include_author_posts: bool = False,
     expanded: bool = False,
+    source_offsets: dict | None = None,
 ) -> dict[str, Any]:
+    if expanded:
+        return scan_vk_delegation_sources(owner_id, max_sources=max_sources, source_offsets=source_offsets)
     sources = load_vk_sources(owner_id)[:max(1, min(50, int(max_sources)))]
     import time
     started = time.monotonic()
@@ -1620,6 +1878,8 @@ def score_vk_candidates(
             uid = int(item.get("vk_user_id"))
         except (TypeError, ValueError):
             continue
+        if local_delegation and (item.get("target_profile_snapshot") or {}).get("vk_verified_evidence"):
+            unavailable_ids.add(uid)
         analyzed_at = item.get("analyzed_at")
         try:
             analyzed_time = datetime.fromisoformat(str(analyzed_at).replace("Z", "+00:00"))
@@ -1655,7 +1915,7 @@ def score_vk_candidates(
                 "agency_vk_candidates",
                 {
                     "vk_user_id": "in.(" + ",".join(str(x) for x in chunk) + ")",
-                    "can_write_private_message": "eq.true",
+                    **({} if local_delegation else {"can_write_private_message": "eq.true"}),
                     "source_community_id": source_filter,
                     "select": "*",
                     "limit": len(chunk),
@@ -1688,7 +1948,7 @@ def score_vk_candidates(
         page = _sb_get(
             "agency_vk_candidates",
             {
-                "can_write_private_message": "eq.true",
+                **({} if local_delegation else {"can_write_private_message": "eq.true"}),
                 "source_community_id": source_filter,
                 "select": "*",
                 "order": "vk_user_id.asc",
@@ -1745,7 +2005,7 @@ def score_vk_candidates(
                 "agency_vk_candidates",
                 {
                     "vk_user_id": "in.(" + ",".join(str(x) for x in stale_ids) + ")",
-                    "can_write_private_message": "eq.true",
+                    **({} if local_delegation else {"can_write_private_message": "eq.true"}),
                     "source_community_id": source_filter,
                     "select": "*",
                     "limit": len(stale_ids),
@@ -2023,6 +2283,8 @@ automation_need_signal=true означает, что из его реально�
                     score = 0
                 else:
                     snapshot["marketing_segment_role"] = matching["role"]
+            if local_delegation and passport_version == PILOT_CORE_VERSION:
+                snapshot["vk_contact"] = {"private_message": "unknown", "comment": "unknown"}
             snapshot["analysis_fingerprint"] = fingerprints[str(uid)]
             scores_this_cycle.append(score)
             payload.append({
@@ -3048,6 +3310,13 @@ def prepare_vk_warmup_comment(
     candidate = candidates[0]
     if vk_excluded_profession(candidate, str(assignment.get("fit_summary") or "")):
         raise VKScoutError("Кандидат исключён из ЦА: разработчики ПО, игр и ИИ.")
+    pilot_owner = int(assignment.get("owner_telegram_id") or 0)
+    from neonia_delegation_policy import PILOT_OWNER, require_pilot_core
+
+    if pilot_owner == PILOT_OWNER:
+        require_pilot_core(pilot_owner)
+        if not _vk_recent_activity(candidate)["active"] or not vk_delegation_proof(candidate):
+            raise VKScoutError("Недостаточно актуальных публичных доказательств по v85.")
     first_name = str(candidate.get("first_name") or "").strip()
 
     try:
@@ -3055,7 +3324,7 @@ def prepare_vk_warmup_comment(
             int(assignment.get("owner_telegram_id") or 0),
             vk_user_id,
             count=posts_limit,
-            max_age_days=None,
+            max_age_days=30 if pilot_owner == PILOT_OWNER else None,
         )
     except VKScoutError as exc:
         raise VKScoutError(f"Не удалось прочитать публичную ленту VK: {exc}") from exc
@@ -4436,6 +4705,35 @@ def _vk_first_touch_requires_fallback(message: str) -> bool:
     return any(re.search(pattern, text) for pattern in _VK_FIRST_TOUCH_FORBIDDEN_OFFER_PATTERNS)
 
 
+def _daily_vk_assessment_snapshots(owner_id, ids, policy):
+    scores = _sb_get("agency_vk_candidate_scores", {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "vk_user_id": "in.(" + ",".join(str(uid) for uid in ids) + ")",
+        "target_profile_snapshot->>marketing_passport_version": f"eq.{policy['marketing_passport_version']}",
+        "target_profile_snapshot->>marketing_project_id": f"eq.{policy['marketing_project_id']}",
+        "target_profile_snapshot->>marketing_segment_matched": "eq.true",
+        "select": "vk_user_id,target_profile_snapshot",
+    })
+    return {int(row["vk_user_id"]): row.get("target_profile_snapshot") or {} for row in scores}
+
+
+def _vk_contact_ready(snapshot, owner_id, vk_user_id):
+    contact = (snapshot or {}).get("vk_contact") or {}
+    if (contact.get("owner_id") != int(owner_id) or contact.get("vk_user_id") != int(vk_user_id)
+            or contact.get("private_message") != "available"):
+        return False
+    checked_at = _parse_dt(contact.get("checked_at"))
+    return checked_at is not None and timedelta(0) <= datetime.now(UTC) - checked_at <= timedelta(hours=12)
+
+
+def _daily_vk_professional_proof(candidate, snapshot, policy):
+    if snapshot.get("vk_verified_evidence") is not None:
+        from neonia_verify_vk_control import assessed_vk_proof
+
+        return assessed_vk_proof(candidate, snapshot, policy, now=datetime.now(UTC))
+    return vk_delegation_proof(candidate)
+
+
 def prepare_vk_invitation(
     assignment_id: int,
     member_code: str,
@@ -4477,9 +4775,16 @@ def prepare_vk_invitation(
     scoped_owner = owner_id or assignment.get("owner_telegram_id")
     professional_proof = None
     if assignment.get("daily_position"):
-        expanded = read_owner_policy(scoped_owner) is not None
-        if expanded or network_only(scoped_owner):
-            professional_proof = (vk_delegation_proof if expanded else vk_network_proof)(candidate)
+        policy = read_owner_policy(scoped_owner)
+        expanded = policy is not None
+        if expanded:
+            uid = int(assignment["vk_user_id"])
+            snapshot = _daily_vk_assessment_snapshots(scoped_owner, [uid], policy).get(uid)
+            if (snapshot is not None and (policy["marketing_passport_version"] != PILOT_CORE_VERSION
+                    or _vk_contact_ready(snapshot, scoped_owner, uid))):
+                professional_proof = _daily_vk_professional_proof(candidate, snapshot, policy)
+        elif network_only(scoped_owner):
+            professional_proof = vk_network_proof(candidate)
         if (expanded or network_only(scoped_owner)) and (not _vk_recent_activity(candidate)["active"] or not professional_proof):
             raise VKScoutError("Нет актуального публичного подтверждения профессиональной деятельности.")
     first_name = str(candidate.get("first_name") or "").strip()
@@ -5371,27 +5676,20 @@ def load_today_vk_assignments(owner_id: int) -> list[dict[str, Any]]:
     result = []
     policy = read_owner_policy(owner_id)
     expanded = policy is not None
-    proof = vk_delegation_proof if expanded else vk_network_proof
-    versioned_ids = set()
-    if expanded:
-        scores = _sb_get("agency_vk_candidate_scores", {
-            "owner_telegram_id": f"eq.{int(owner_id)}",
-            "vk_user_id": "in.(" + ",".join(str(uid) for uid in ids) + ")",
-            "target_profile_snapshot->>marketing_passport_version": f"eq.{policy['marketing_passport_version']}",
-            "target_profile_snapshot->>marketing_project_id": f"eq.{policy['marketing_project_id']}",
-            "target_profile_snapshot->>marketing_segment_matched": "eq.true",
-            "select": "vk_user_id",
-        })
-        versioned_ids = {int(row["vk_user_id"]) for row in scores}
+    snapshots = _daily_vk_assessment_snapshots(owner_id, ids, policy) if expanded else {}
     for assignment in rows:
         uid = int(assignment["vk_user_id"])
         candidate = by_id.get(uid, {})
-        if expanded and (uid not in versioned_ids or vk_excluded_profession(candidate)):
+        if expanded and (uid not in snapshots or not candidate or vk_excluded_profession(candidate)):
             continue
-        if (expanded or network_only(owner_id)) and (
-            not _vk_recent_activity(candidate)["active"] or not proof(candidate)
-        ):
+        if expanded and policy["marketing_passport_version"] == PILOT_CORE_VERSION and not _vk_contact_ready(
+                snapshots[uid], owner_id, uid):
             continue
+        if expanded or network_only(owner_id):
+            proof = (_daily_vk_professional_proof(candidate, snapshots[uid], policy)
+                     if expanded else vk_network_proof(candidate))
+            if not _vk_recent_activity(candidate)["active"] or not proof:
+                continue
         result.append({
             **assignment,
             "first_name": candidate.get("first_name"),
@@ -5404,6 +5702,12 @@ def load_today_vk_assignments(owner_id: int) -> list[dict[str, Any]]:
             "raw_profile": candidate.get("raw_profile") or {},
             "last_enriched_at": candidate.get("last_enriched_at"),
             "profile_url": vk_profile_url(candidate) if candidate else f"https://vk.com/id{uid}",
+            **({"vk_professional_proof": proof} if expanded else {}),
+            **({"neona_draft_task": {
+                "channel": "vk", "vk_assignment_id": int(assignment["id"]), "vk_user_id": uid,
+                "status": "draft_ready" if assignment.get("invitation_text") else "awaiting_draft",
+            }} if expanded and assignment.get("status") in {"reserved", "prepared"}
+                and not assignment.get("invited_at") and assignment.get("id") else {}),
         })
     return result
 

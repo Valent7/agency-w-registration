@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-from neonia_delegation_policy import read_owner_policy
+from neonia_delegation_policy import PILOT_OWNER
 from neonia_network_proof import network_only
 
 from vk_scout_oauth import (
@@ -1226,6 +1226,36 @@ def _render_vk_feed_radar(
         )
 
 
+def _render_vk_pilot_pending(owner_id, assignments):
+    from vk_quality_daily import load_pending_vk_pilot_cards
+
+    try:
+        cards = load_pending_vk_pilot_cards(
+            owner_id, excluded_ids={int(row["vk_user_id"]) for row in assignments},
+        )
+    except Exception:
+        st.warning("Не удалось прочитать квалифицированные карточки пилота VK.")
+        return
+    labels = {"available": "доступно", "unavailable": "недоступно"}
+    for card in cards:
+        with st.container(border=True):
+            name = " ".join(filter(None, (card.get("first_name"), card.get("last_name"))))
+            st.markdown(f"#### {name or 'Кандидат VK'}")
+            st.caption("Квалифицирован по v85 · вне ежедневной пятёрки")
+            _render_vk_profile_link(card)
+            st.text(card.get("fit_summary") or "")
+            proof = card["proof"]
+            st.link_button("Доказательство роли", proof["role_evidence_url"])
+            st.link_button("Доказательство рабочего процесса", proof["url"])
+            contact = card["contact"]
+            message = labels.get(contact.get("private_message"), "не подтверждено")
+            comment = labels.get(contact.get("comment"), "не подтверждено")
+            st.caption(f"ЛС: {message} · комментарий: {comment}")
+            if not card["activity_confirmed"]:
+                st.caption("Нужна повторная проверка активности.")
+            st.text("Задание Неоне сохранено. Черновик ожидает подтверждения канала связи.")
+
+
 def _render_today_vk_candidates(
     owner_id: int,
     member_code: str,
@@ -1313,13 +1343,22 @@ def _render_today_vk_candidates(
         )
         if network_only(owner_id):
             reasons = result.get("scan_exclusions") or {}
+            stages = result.get("scan_stages") or {}
             st.caption(
-                f"В последнем проходе VK получено профилей: {result.get('scan_found', 0)}. "
+                f"В последнем проходе VK получено профилей: {stages.get('profiles', result.get('scan_found', 0))}. "
                 f"Открыто стен авторов: {result.get('author_walls_read', 0)}. "
                 f"Исключено при проверке собранного пула: {sum(reasons.values())}."
             )
             for reason, count in reasons.items():
-                st.caption(f"{reason} — {count}")
+                if count:
+                    st.caption(f"{reason} — {count}")
+            if int(owner_id) == PILOT_OWNER:
+                for error in result.get("scan_errors") or []:
+                    st.caption(error)
+                if result.get("manual_review"):
+                    with st.expander("VK: доказательства для ручной проверки"):
+                        for index, url in enumerate(result["manual_review"], 1):
+                            st.link_button(f"Открыть материал {index}", url)
         if result.get("estimated_usd_from_usage") is not None:
             message += f" Расчёт по токенам OpenAI: ${result['estimated_usd_from_usage']:.6f}."
         if result.get("complete"):
@@ -1339,17 +1378,17 @@ def _render_today_vk_candidates(
         ):
             try:
                 with st.spinner("Неония проверяет расширенный пул VK-профилей и добирает пятёрку…"):
-                    result = top_up_vk_owner_now(
-                        int(owner_id),
-                        str(member_code or "").strip(),
-                        daily_limit=5,
-                        min_score=50,
-                        analysis_limit=30,
-                        control_search=(
-                            os.getenv("NEONIA_VK_CONTROL_OWNER", "").strip() == str(owner_id)
-                            and read_owner_policy(owner_id) is None
-                        ),
-                    )
+                    if int(owner_id) == PILOT_OWNER:
+                        from neonia_pilot_daily import run_once
+
+                        result = run_once("vk")["vk"]
+                        if result.get("error"):
+                            raise RuntimeError(f"Прогон VK: {result['error']}")
+                    else:
+                        result = top_up_vk_owner_now(
+                            int(owner_id), str(member_code or "").strip(),
+                            daily_limit=5, min_score=50, analysis_limit=30,
+                        )
                 st.session_state.pop(f"vk_top_up_error_{owner_id}", None)
                 st.session_state[f"vk_top_up_result_{owner_id}"] = result
                 st.rerun()
@@ -1373,6 +1412,9 @@ def _render_today_vk_candidates(
                     message = "Не удалось завершить добор VK. Техническая ошибка: " + type(exc).__name__ + ". Обратитесь к администратору."
                 st.session_state[f"vk_top_up_error_{owner_id}"] = message
                 st.error(message)
+
+    if int(owner_id) == PILOT_OWNER:
+        _render_vk_pilot_pending(owner_id, assignments)
 
     if not assignments:
         st.info(
@@ -1512,12 +1554,15 @@ def _render_vk_candidate_details(
 
         from neonia_delegation_policy import vk_delegation_proof
 
-        proof = vk_delegation_proof(item) or vk_network_proof(item)
+        proof = item.get("vk_professional_proof") or vk_delegation_proof(item) or vk_network_proof(item)
         if proof:
             from datetime import datetime, timezone
             day = datetime.fromtimestamp(proof["timestamp"], timezone.utc).strftime("%d.%m.%Y")
             st.text(f"{day} · {proof['text']}")
             st.link_button("Публичное подтверждение профессиональной деятельности", proof["url"])
+            role_url = proof.get("role_evidence_url")
+            if role_url and role_url != proof["url"]:
+                st.link_button("Публичное подтверждение роли", role_url)
         else:
             explanation = str(item.get("fit_summary") or "").strip()
             if explanation:

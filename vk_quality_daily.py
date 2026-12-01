@@ -12,6 +12,9 @@ from typing import Any
 
 from vk_scout import (
     ACTIVE_ASSIGNMENT_STATUSES,
+    VKScoutError,
+    _daily_vk_professional_proof,
+    _vk_contact_ready,
     vk_excluded_profession,
     _vk_recent_activity,
     _deterministic_public_work_signals,
@@ -24,9 +27,11 @@ from vk_scout import (
     _vk_owner_pages,
     load_today_vk_assignments,
     load_vk_sources,
+    save_vk_candidates,
 )
 
-from neonia_delegation_policy import vk_delegation_proof
+from neonia_delegation_policy import PILOT_CORE_VERSION, PILOT_OWNER, require_pilot_core
+from neonia_verify_vk_control import check_citations, evidence_digest, verify
 from neonia_network_proof import network_only, vk_network_proof
 
 UTC = timezone.utc
@@ -41,10 +46,11 @@ def _int(value: Any) -> int:
 
 def _qualified_scores(
     owner_id: int, min_score: int, passport_version=None, marketing_project_id=None,
+    candidate_id=None,
 ) -> list[dict[str, Any]]:
     filters = {
         "score": f"gte.{int(min_score)}",
-        "select": "vk_user_id,score,fit_summary,positive_signals,weak_fit_signals,analyzed_at",
+        "select": "vk_user_id,score,fit_summary,positive_signals,weak_fit_signals,analyzed_at,target_profile_snapshot",
         "order": "score.desc,analyzed_at.desc,vk_user_id.asc",
     }
     if passport_version is not None:
@@ -53,10 +59,12 @@ def _qualified_scores(
         filters["target_profile_snapshot->>marketing_project_id"] = f"eq.{marketing_project_id}"
         filters["target_profile_snapshot->>marketing_passport_version"] = f"eq.{passport_version}"
         filters["target_profile_snapshot->>marketing_segment_matched"] = "eq.true"
+    if candidate_id is not None:
+        filters["vk_user_id"] = f"eq.{candidate_id}"
     return _vk_owner_pages("agency_vk_candidate_scores", owner_id, filters)
 
 
-def _candidate_rows(ids: list[int]) -> dict[int, dict[str, Any]]:
+def _candidate_rows(ids: list[int], *, include_unconfirmed=False) -> dict[int, dict[str, Any]]:
     result: dict[int, dict[str, Any]] = {}
     for start in range(0, len(ids), 200):
         chunk = ids[start : start + 200]
@@ -66,7 +74,7 @@ def _candidate_rows(ids: list[int]) -> dict[int, dict[str, Any]]:
             "agency_vk_candidates",
             {
                 "vk_user_id": "in.(" + ",".join(str(x) for x in chunk) + ")",
-                "can_write_private_message": "eq.true",
+                **({} if include_unconfirmed else {"can_write_private_message": "eq.true"}),
                 "select": "*",
                 "limit": len(chunk),
             },
@@ -101,11 +109,23 @@ def ensure_quality_vk_assignments(
     passport_version: int | None = None,
     marketing_project_id: str | None = None,
     expanded: bool = False,
+    candidate_id: int | None = None,
 ) -> dict[str, Any]:
     """Keep up to five daily VK cards, all with Neonia score >= min_score."""
     owner_id = int(owner_id)
     limit = max(1, min(5, int(limit)))
     min_score = max(0, min(100, int(min_score)))
+
+    policy = ({"marketing_passport_version": passport_version, "marketing_project_id": marketing_project_id}
+              if expanded and owner_id == PILOT_OWNER and passport_version == PILOT_CORE_VERSION else None)
+    if candidate_id is not None:
+        policy = require_pilot_core(owner_id)
+        if (passport_version != PILOT_CORE_VERSION
+                or marketing_project_id != policy["marketing_project_id"]
+                or not expanded):
+            raise ValueError("Expected the Director's approved VK v85 pilot")
+    if candidate_id is not None and (type(candidate_id) is not int or candidate_id <= 0):
+        raise ValueError("Expected one positive VK ID")
 
     sources = load_vk_sources(owner_id)
     source_ids = {
@@ -124,7 +144,8 @@ def ensure_quality_vk_assignments(
 
     score_rows = (
         _qualified_scores(owner_id, min_score) if passport_version is None
-        else _qualified_scores(owner_id, min_score, passport_version, marketing_project_id)
+        else _qualified_scores(owner_id, min_score, passport_version, marketing_project_id,
+                               **({"candidate_id": candidate_id} if candidate_id is not None else {}))
     )
     score_by_id: dict[int, dict[str, Any]] = {}
     ordered_ids: list[int] = []
@@ -135,16 +156,24 @@ def ensure_quality_vk_assignments(
         score_by_id[uid] = row
         ordered_ids.append(uid)
 
-    candidates = _candidate_rows(ordered_ids)
+    candidates = _candidate_rows(ordered_ids, include_unconfirmed=True) if policy else _candidate_rows(ordered_ids)
     strict_network = network_only(owner_id) and not expanded
-    qualified_ids = {
+    evidence_ids = {
         uid
         for uid, candidate in candidates.items()
         if abs(_int(candidate.get("source_community_id"))) in source_ids
         and _vk_recent_activity(candidate)["active"]
         and (not strict_network or vk_network_proof(candidate))
-        and (not expanded or vk_delegation_proof(candidate))
+        and (not expanded or (
+            (candidate_id is None or (score_by_id[uid].get("target_profile_snapshot") or {}).get("vk_verified_evidence"))
+            and _daily_vk_professional_proof(candidate, score_by_id[uid].get("target_profile_snapshot") or {}, policy)
+        ))
         and not vk_excluded_profession(candidate, str(score_by_id[uid].get("fit_summary") or ""))
+    }
+
+    qualified_ids = {
+        uid for uid in evidence_ids
+        if not policy or _vk_contact_ready(score_by_id[uid].get("target_profile_snapshot"), owner_id, uid)
     }
 
     def _has_network_evidence(uid: int) -> bool:
@@ -201,7 +230,7 @@ def ensure_quality_vk_assignments(
     for row in today_rows:
         assignment_id = _int(row.get("id"))
         uid = _int(row.get("vk_user_id"))
-        if assignment_id <= 0:
+        if assignment_id <= 0 or candidate_id is not None:
             continue
         if row.get("status") in {"released", "skipped", "blocked", "not_fit"}:
             _sb_patch(
@@ -222,6 +251,9 @@ def ensure_quality_vk_assignments(
                     "updated_at": now_iso,
                 },
             )
+            continue
+        if policy and uid in evidence_ids and uid not in qualified_ids:
+            # Keep today's reservation available for a renewed permissions check.
             continue
         if uid in qualified_ids:
             if not _has_network_evidence(uid) and network_waitlist:
@@ -263,6 +295,8 @@ def ensure_quality_vk_assignments(
         if _int(row.get("daily_position")) > 0
     }
     free_positions = [p for p in range(1, limit + 1) if p not in used_positions]
+    if candidate_id is not None:
+        free_positions = free_positions[:1]
 
     created = 0
     skipped_not_qualified = 0
@@ -373,6 +407,7 @@ def ensure_quality_vk_assignments(
         "diagnostics": {
             "scores_gte_min": len(ordered_ids),
             "qualified_source_pool": len(qualified_ids),
+            "awaiting_contact_confirmation": len(evidence_ids - qualified_ids),
             "processed_count": len(processed),
             "global_used_count": len(global_used),
             "partner_count": len(partner_ids),
@@ -394,3 +429,213 @@ def ensure_quality_vk_assignments(
             f"Все показанные кандидаты имеют оценку ЦА не ниже {min_score}."
         ),
     }
+
+
+def qualify_vk_pilot_candidate(owner_id, candidate, citations, *, assess, contact=None):
+    """Persist one score via the same table consumed by automatic VK delivery.
+
+    The trusted assessor independently applies the approved core and returns
+    a reason for qualification, or None when the evidence is insufficient.
+    """
+    policy = require_pilot_core(owner_id)
+    uid = candidate["vk_user_id"]
+    source_id = candidate.get("source_community_id")
+    if (type(uid) is not int or uid <= 0
+            or source_id not in {_int(row.get("community_id")) for row in load_vk_sources(owner_id)}
+            or not _vk_recent_activity(candidate)["active"]
+            or vk_excluded_profession(candidate)
+            or uid in _owner_processed_vk_ids(owner_id)
+            or uid in _used_vk_ids()
+            or uid in _partner_vk_ids()):
+        return "ineligible"
+
+    case = {
+        "profile_id": uid,
+        "material": (candidate.get("raw_profile") or {}).get("public_professional_posts") or [],
+    }
+    basis = ""
+    digest = ""
+
+    def evaluate(evidence):
+        nonlocal basis, digest
+        digest = evidence_digest(evidence)
+        decision = assess(policy, evidence)
+        basis = decision.strip() if isinstance(decision, str) else ""
+        return bool(basis)
+
+    now = datetime.now(UTC)
+    outcome = verify(case, citations, now=now, assess=evaluate, require_vk_author=True)
+    if outcome != "evidence_verified":
+        return outcome
+    rows = _candidate_rows([uid], include_unconfirmed=True)
+    if not rows:
+        save_vk_candidates([{**candidate, "can_write_private_message": None}], insert_only=True)
+        rows = _candidate_rows([uid], include_unconfirmed=True)
+    stored = rows.get(uid)
+    if not stored or stored.get("source_community_id") != source_id:
+        return "candidate_not_staged"
+    stored_case = {
+        "profile_id": uid,
+        "material": (stored.get("raw_profile") or {}).get("public_professional_posts") or [],
+    }
+    stored_evidence = check_citations(stored_case, citations, now=now, require_vk_author=True)
+    if (not isinstance(stored_evidence, dict) or evidence_digest(stored_evidence) != digest
+            or not _vk_recent_activity(stored)["active"]):
+        previous = stored.get("last_enriched_at")
+        current = candidate.get("last_enriched_at")
+        try:
+            newer = datetime.fromisoformat(current) > datetime.fromisoformat(previous)
+        except (TypeError, ValueError):
+            newer = False
+        if not newer:
+            return "candidate_evidence_changed"
+        updated = _sb_patch(
+            "agency_vk_candidates",
+            {"vk_user_id": f"eq.{uid}", "source_community_id": f"eq.{source_id}",
+             "last_enriched_at": f"eq.{previous}"},
+            {key: candidate[key] for key in ("first_name", "last_name", "domain", "status_text",
+                                             "last_enriched_at", "raw_profile")
+             if key in candidate},
+            return_rows=True,
+        )
+        if not updated:
+            return "candidate_evidence_changed"
+    _sb_post("agency_vk_candidate_scores", {
+        "owner_telegram_id": int(owner_id),
+        "vk_user_id": uid,
+        "score": 50,
+        "fit_summary": basis,
+        "target_profile_snapshot": {
+            "marketing_passport_version": PILOT_CORE_VERSION,
+            "marketing_project_id": policy["marketing_project_id"],
+            "marketing_segment_matched": True,
+            "vk_contact": contact if isinstance(contact, dict)
+            and contact.get("owner_id") == int(owner_id) and contact.get("vk_user_id") == uid
+            else {"private_message": "unknown", "comment": "unknown"},
+            "vk_draft_task": {
+                "id": f"vk-pilot:{owner_id}:{uid}",
+                "assignee": "neona",
+                "channel": "vk",
+                "vk_user_id": uid,
+                "status": "awaiting_contact",
+                "instruction": "Подготовить персональный черновик по подтверждённым публикациям после проверки канала связи.",
+            },
+            "vk_verified_evidence": {
+                "citations": citations,
+                "semantic_verdict": "qualified",
+                "semantic_basis": basis,
+                "digest": digest,
+                "checked_at": now.isoformat(),
+            },
+        },
+        "analyzed_at": now.isoformat(),
+    }, on_conflict="owner_telegram_id,vk_user_id")
+    return outcome
+
+
+def load_pending_vk_pilot_cards(owner_id, *, excluded_ids=()):
+    """Read qualified cards for the Director without placing them in the daily five."""
+    if int(owner_id) != PILOT_OWNER:
+        return []
+    policy = require_pilot_core(owner_id)
+    scores = _sb_get("agency_vk_candidate_scores", {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "target_profile_snapshot->>marketing_project_id": f"eq.{policy['marketing_project_id']}",
+        "target_profile_snapshot->>marketing_passport_version": f"eq.{PILOT_CORE_VERSION}",
+        "target_profile_snapshot->>marketing_segment_matched": "eq.true",
+        "target_profile_snapshot->vk_draft_task->>assignee": "eq.neona",
+        "select": "vk_user_id,fit_summary,target_profile_snapshot",
+        "order": "analyzed_at.desc", "limit": 5,
+    })
+    excluded = set(excluded_ids)
+    candidates = _candidate_rows([int(row["vk_user_id"]) for row in scores
+                                  if int(row["vk_user_id"]) not in excluded],
+                                 include_unconfirmed=True)
+    cards = []
+    for row in scores:
+        uid = int(row["vk_user_id"])
+        candidate = candidates.get(uid)
+        snapshot = row.get("target_profile_snapshot") or {}
+        task = snapshot.get("vk_draft_task") or {}
+        if (not candidate or uid in excluded or task.get("id") != f"vk-pilot:{owner_id}:{uid}"
+                or vk_excluded_profession(candidate)):
+            continue
+        proof = _daily_vk_professional_proof(candidate, snapshot, policy)
+        if proof and snapshot.get("vk_verified_evidence"):
+            cards.append({
+                **candidate, "proof": proof, "fit_summary": row.get("fit_summary"),
+                "activity_confirmed": _vk_recent_activity(candidate)["active"],
+                "contact": snapshot.get("vk_contact") or {}, "neona_draft_task": task,
+            })
+    return cards
+
+
+def inspect_vk_pilot_candidate(owner_id, vk_user_id, post_id, *, owner_token):
+    """Read one VK profile, its public posts and one comment permission."""
+    from vk_scout import (_vk_api, _vk_request_token, _vk_owner_user_id,
+                          _read_vk_professional_posts, enrich_vk_profiles)
+
+    if int(owner_id) != PILOT_OWNER or not str(owner_token or "").strip():
+        raise ValueError("An existing Director VK user token is required")
+    if any(type(value) is not int or value <= 0 for value in (vk_user_id, post_id)):
+        raise ValueError("Expected positive VK profile and post IDs")
+    scope = _vk_request_token.set(owner_token.strip())
+    try:
+        actor = _vk_api("users.get")
+        if not isinstance(actor, list) or not actor or actor[0].get("id") != _vk_owner_user_id(owner_id):
+            raise VKScoutError("VK credential does not belong to the Director")
+        profiles = enrich_vk_profiles([vk_user_id])
+        if len(profiles) != 1 or profiles[0]["vk_user_id"] != vk_user_id:
+            return {"profile": None}
+        profile = profiles[0]
+        posts = _read_vk_professional_posts(vk_user_id, expanded=True)
+        try:
+            comments = _vk_api("wall.getComments", owner_id=vk_user_id, post_id=post_id, count=1)
+        except VKScoutError:
+            comments = None
+    finally:
+        _vk_request_token.reset(scope)
+    can_post = comments.get("can_post") if isinstance(comments, dict) else None
+    private_message = profile.get("can_write_private_message")
+    can_comment = can_post in (1, "1") if can_post in (0, 1, "0", "1") else None
+    status = {True: "available", False: "unavailable", None: "unknown"}
+    return {
+        "profile": profile,
+        "activity": _vk_recent_activity(profile),
+        "public_posts": posts,
+        "can_write_private_message": private_message,
+        "can_comment": can_comment,
+        "contact": {
+            "owner_id": int(owner_id), "vk_user_id": vk_user_id,
+            "private_message": status[private_message], "comment": status[can_comment],
+            "comment_post_id": post_id, "checked_at": datetime.now(UTC).isoformat(),
+        },
+        "known_vk_id": (vk_user_id in _owner_processed_vk_ids(owner_id)
+                        or vk_user_id in _used_vk_ids() or vk_user_id in _partner_vk_ids()),
+    }
+
+
+
+def refresh_vk_pilot_contact(owner_id, vk_user_id, post_id, *, owner_token):
+    """Update an owner's contact evidence without repeating qualification."""
+    policy = require_pilot_core(owner_id)
+    observation = inspect_vk_pilot_candidate(owner_id, vk_user_id, post_id, owner_token=owner_token)
+    if "contact" not in observation:
+        return observation
+    filters = {"owner_telegram_id": f"eq.{int(owner_id)}", "vk_user_id": f"eq.{vk_user_id}"}
+    rows = _sb_get("agency_vk_candidate_scores", {**filters, "select": "target_profile_snapshot,analyzed_at"})
+    if not rows:
+        return {**observation, "contact_saved": False}
+    snapshot = rows[0].get("target_profile_snapshot") or {}
+    if (snapshot.get("marketing_passport_version") != PILOT_CORE_VERSION
+            or snapshot.get("marketing_project_id") != policy["marketing_project_id"]
+            or not snapshot.get("vk_verified_evidence")):
+        return {**observation, "contact_saved": False}
+    updated = _sb_patch(
+        "agency_vk_candidate_scores",
+        {**filters, "analyzed_at": f"eq.{rows[0]['analyzed_at']}"},
+        {"target_profile_snapshot": {**snapshot, "vk_contact": observation["contact"]},
+         "analyzed_at": datetime.now(UTC).isoformat()},
+        return_rows=True,
+    )
+    return {**observation, "contact_saved": bool(updated)}
