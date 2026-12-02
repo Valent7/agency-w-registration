@@ -1986,8 +1986,11 @@ def _transcribe_audio(audio_file):
     return str(response.json().get("text") or "").strip()
 
 
-def _synthesize_speech(text):
-    api_key = _runtime_secret("OPENAI_API_KEY")
+def _synthesize_speech(text, *, daily_voice=False):
+    if daily_voice:
+        api_key = os.getenv("NEOLA_OPENAI_API_KEY", "").strip()
+    else:
+        api_key = _runtime_secret("OPENAI_API_KEY")
     if not api_key or not text:
         return None
     response = requests.post(
@@ -2051,8 +2054,14 @@ def _neola_today_agenda(telegram_id: int, now: datetime | None = None) -> list[d
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _neola_cached_daily_speech(text: str) -> bytes | None:
-    # Memoize audio to avoid paid TTS calls on Streamlit reruns.
-    return _synthesize_speech(text)
+    # Cache failures too: a rerun must not replay a possibly billed request.
+    try:
+        return _synthesize_speech(text, daily_voice=True)
+    except requests.RequestException as exc:
+        response = exc.response
+        status = response.status_code if response is not None else "unknown"
+        print(f"[NeolaDailyVoice] synthesis_error={type(exc).__name__} status={status}", flush=True)
+        return None
 
 
 def _render_neola_voice_clip(

@@ -569,8 +569,13 @@ def ask_openai(
     model=None,
     reasoning_effort=None,
     input_images=None,
+    *,
+    project_key_env=None,
 ):
-    api_key = _runtime_secret("OPENAI_API_KEY")
+    if project_key_env is None:
+        api_key = _runtime_secret("OPENAI_API_KEY")
+    else:
+        api_key = os.getenv(project_key_env, "").strip()
 
     if not api_key:
         return "Ключ OpenAI не найден в настройках приложения."
@@ -10727,6 +10732,7 @@ if telegram_login_valid or remembered_data:
                             "Готовь черновики и помогай организовать работу. Не обещай внешних действий "
                             "и не утверждай, что сообщение отправлено или встреча назначена.",
                             json.dumps({"dialogue": transcript, "approved_marketing_context": marketing_knowledge}, ensure_ascii=False),
+                            project_key_env="NEONA_OPENAI_API_KEY",
                         )
                         st.session_state[secretary_key] = (
                             transcript + [("assistant", secretary_answer)]
