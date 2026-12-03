@@ -15,6 +15,7 @@ def load_editor_functions():
         "normalize_neona_first_greeting",
         "neona_first_message_blockers",
         "generate_neona_first_message",
+        "ask_neona_draft",
         "ensure_neona_identity",
     }
     selected = [node for node in tree.body
@@ -45,10 +46,21 @@ class FirstMessageQualityTests(unittest.TestCase):
         self.assertEqual(result.count("Валентина"), 1)
         self.assertNotIn("Якусевич.", result)
 
+    def test_project_limit_error_is_not_a_draft(self):
+        def fake_api(*args, **kwargs):
+            self.assertEqual(kwargs["project_key_env"], "NEONA_OPENAI_API_KEY")
+            return "Ошибка OpenAI: project_spend_limit_exceeded"
+
+        func = self.fns["ask_neona_draft"]
+        isolated = type(func)(func.__code__, {"ask_openai": fake_api})
+        with self.assertRaisesRegex(RuntimeError, "project_spend_limit_exceeded"):
+            isolated("system", "request", model=None)
+
     def test_bad_ai_drafts_fail_closed_without_generic_promotion(self):
         namespace = dict(self.fns)
         calls = []
-        def fake_api(prompt, request, model=None):
+        def fake_api(prompt, request, model=None, *, project_key_env=None):
+            self.assertEqual(project_key_env, "NEONA_OPENAI_API_KEY")
             calls.append(model)
             return ("Здравствуйте! У нас бесплатный тест ИИ, "
                     "мы покажем ваши компенсационные планы и монетизацию.")
@@ -59,6 +71,8 @@ class FirstMessageQualityTests(unittest.TestCase):
             "finalize_neona_first_message":lambda msg,owner,contact:msg,
             "ask_openai":fake_api,
         })
+        helper = self.fns["ask_neona_draft"]
+        namespace["ask_neona_draft"] = type(helper)(helper.__code__, namespace)
         func = self.fns["generate_neona_first_message"]
         isolated = type(func)(func.__code__,namespace)
         with self.assertRaisesRegex(RuntimeError,"Черновик не создан"):
@@ -69,7 +83,8 @@ class FirstMessageQualityTests(unittest.TestCase):
     def test_valid_ai_first_message_uses_strong_model(self):
         namespace = dict(self.fns)
         chosen = []
-        def fake_api(prompt, request, model=None):
+        def fake_api(prompt, request, model=None, *, project_key_env=None):
+            self.assertEqual(project_key_env, "NEONA_OPENAI_API_KEY")
             chosen.append(model)
             return ("Ирина, здравствуйте! Я Неона, секретарь-референт. "
                     "Мы помогаем сократить рутину. Вам интересно?")
@@ -80,6 +95,8 @@ class FirstMessageQualityTests(unittest.TestCase):
             "finalize_neona_first_message":lambda msg,owner,contact:msg,
             "ask_openai":fake_api,
         })
+        helper = self.fns["ask_neona_draft"]
+        namespace["ask_neona_draft"] = type(helper)(helper.__code__, namespace)
         func = self.fns["generate_neona_first_message"]
         isolated = type(func)(func.__code__,namespace)
         result=isolated("Валентина",{"target":"time"},
@@ -110,7 +127,8 @@ class FirstMessageQualityTests(unittest.TestCase):
             "Здравствуйте! Меня зовут Неона, я секретарь-референт. "
             + "Небольшая история о свободном времени и рутинных задачах. " * 26
         )
-        def fake_api(prompt, request, model=None):
+        def fake_api(prompt, request, model=None, *, project_key_env=None):
+            self.assertEqual(project_key_env, "NEONA_OPENAI_API_KEY")
             calls.append(model)
             return long_text
         namespace.update({
@@ -120,6 +138,8 @@ class FirstMessageQualityTests(unittest.TestCase):
             "finalize_neona_first_message":lambda msg,owner,contact:msg,
             "ask_openai":fake_api,
         })
+        helper = self.fns["ask_neona_draft"]
+        namespace["ask_neona_draft"] = type(helper)(helper.__code__, namespace)
         fn=self.fns["generate_neona_first_message"]
         isolated=type(fn)(fn.__code__,namespace)
         answer=isolated("Валентина",{},{"telegram_id":23,"name":"Ирина"})

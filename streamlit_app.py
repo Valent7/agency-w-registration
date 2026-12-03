@@ -6587,6 +6587,18 @@ def ensure_neona_identity(message, owner_name):
     message = re.sub(r"\s{2,}", " ", message).strip()
     return message
 
+def ask_neona_draft(system_prompt, request, *, model=None):
+    answer = ask_openai(
+        system_prompt, request, model=model, project_key_env="NEONA_OPENAI_API_KEY",
+    ).strip()
+    if answer.startswith((
+        "Ошибка OpenAI:", "OpenAI вернул ошибку", "Ключ OpenAI не найден",
+        "Не удалось связаться с ИИ", "Не удалось обработать ответ OpenAI",
+    )):
+        raise RuntimeError(answer)
+    return "" if answer.startswith("ИИ не сформировал ответ") else answer
+
+
 def generate_neona_first_message(
     owner_name,
     passport_analysis,
@@ -6640,32 +6652,24 @@ def generate_neona_first_message(
     # The FIRST-message composer is separate from Neona's live-dialogue worker.
     # Never let its quality silently depend on the general gpt-5-mini helper.
     first_model = str(_runtime_secret("NEONA_FIRST_MESSAGE_MODEL") or "gpt-6-astra")
-    answer = ask_openai(system_prompt, request, model=first_model).strip()
-    if answer.startswith("Ошибка OpenAI:"):
-        raise RuntimeError(answer)
+    answer = ask_neona_draft(system_prompt, request, model=first_model)
     if answer.startswith('"') and answer.endswith('"'):
         answer = answer[1:-1].strip()
 
-    if answer.startswith("ИИ не сформировал ответ") or answer.startswith("Не удалось связаться с ИИ"):
-        answer = ""
     result = finalize_neona_first_message(answer, owner_name, contact) if answer else ""
     if result and not neona_first_message_blockers(result, contact):
         return result
 
     # Retry only for genuinely unsafe or low-quality content, never
     # because a useful first message exceeds an arbitrary character count.
-    retry = ask_openai(
+    retry = ask_neona_draft(
         system_prompt + "\nВАЖНО: главное — интересный, живой, "
         "достоверный текст, обращённый к конкретному человеку. "
         "Длину выбирай по смыслу, без лимита символов или предложений. "
         "Не повторяй имя, не придумывай тесты, кейсы, доходы "
         "и компенсационные планы. Не превращай сообщение в рекламный монолог.",
         request, model=first_model,
-    ).strip()
-    if retry.startswith("Ошибка OpenAI:"):
-        raise RuntimeError(retry)
-    if retry.startswith("ИИ не сформировал ответ") or retry.startswith("Не удалось связаться с ИИ"):
-        retry = ""
+    )
     result = finalize_neona_first_message(retry.strip('"'), owner_name, contact) if retry else ""
     if result and not neona_first_message_blockers(result, contact):
         return result
@@ -12380,17 +12384,20 @@ if telegram_login_valid or remembered_data:
                                             with st.spinner(
                                                 "Неона читает контекст и формулирует ответ..."
                                             ):
-                                                generated = ask_openai(
-                                                    system_prompt,
-                                                    user_prompt,
-                                                ).strip()
-                                            st.session_state[continue_draft_key] = {
-                                                "message": generated,
-                                                "approved": False,
-                                                "approved_text": "",
-                                                "instruction": instruction.strip(),
-                                            }
-                                            st.session_state[editor_key] = generated
+                                                try:
+                                                    generated = ask_neona_draft(system_prompt, user_prompt)
+                                                    if not generated:
+                                                        raise RuntimeError("Неона не сформировала черновик.")
+                                                except RuntimeError as error:
+                                                    st.error(str(error))
+                                                else:
+                                                    st.session_state[continue_draft_key] = {
+                                                        "message": generated,
+                                                        "approved": False,
+                                                        "approved_text": "",
+                                                        "instruction": instruction.strip(),
+                                                    }
+                                                    st.session_state[editor_key] = generated
 
                                         continue_draft = st.session_state.get(
                                             continue_draft_key,

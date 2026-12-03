@@ -680,7 +680,7 @@ def _analyze_story_feed(stories: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not stories:
         return []
 
-    api_key = _secret("OPENAI_API_KEY")
+    api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     if not api_key:
         raise TelegramStoriesError("Ключ OpenAI не найден")
 
