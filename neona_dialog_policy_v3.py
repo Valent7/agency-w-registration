@@ -164,7 +164,10 @@ def _call_reasoning_model(config, instructions: str, input_text: str, *, owner_i
     if _pilot_selected(owner_id):
         return _call_pilot_budgeted(config, instructions, input_text, int(owner_id))
     last_error = None
-    for model in _pilot_model_candidates(owner_id):
+    models = list(_pilot_model_candidates(owner_id))
+    if getattr(config, "draft_only", False):
+        models = models[:1]
+    for model in models:
         try:
             response = requests.post(
                 "https://api.openai.com/v1/responses",
@@ -177,6 +180,7 @@ def _call_reasoning_model(config, instructions: str, input_text: str, *, owner_i
                     "instructions": instructions,
                     "input": input_text,
                     "store": False,
+                    **({"max_output_tokens": 900} if getattr(config, "draft_only", False) else {}),
                 },
                 timeout=90,
             )

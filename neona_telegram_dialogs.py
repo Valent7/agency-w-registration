@@ -371,6 +371,8 @@ class Config:
     telegram_api_id: int
     telegram_api_hash: str
     openai_api_key: str
+    transcription_api_key: str = ""
+    draft_only: bool = False
 
 
 def _value(name: str, default: str = "") -> str:
@@ -387,14 +389,15 @@ def _value(name: str, default: str = "") -> str:
     return default
 
 
-def load_config() -> Config:
+def load_config(*, draft_only: bool = False) -> Config:
+    key_name = "NEONA_OPENAI_API_KEY" if draft_only else "OPENAI_API_KEY"
     required = {
         "SUPABASE_URL": _value("SUPABASE_URL"),
         "SUPABASE_SECRET_KEY": _value("SUPABASE_SECRET_KEY"),
         "FERNET_KEY": _value("FERNET_KEY"),
         "TELEGRAM_API_ID": _value("TELEGRAM_API_ID"),
         "TELEGRAM_API_HASH": _value("TELEGRAM_API_HASH"),
-        "OPENAI_API_KEY": _value("OPENAI_API_KEY"),
+        key_name: os.getenv(key_name, "").strip() if draft_only else _value(key_name),
     }
     missing = [name for name, value in required.items() if not value]
     if missing:
@@ -405,7 +408,7 @@ def load_config() -> Config:
         fernet_key=required["FERNET_KEY"],
         telegram_api_id=int(required["TELEGRAM_API_ID"]),
         telegram_api_hash=required["TELEGRAM_API_HASH"],
-        openai_api_key=required["OPENAI_API_KEY"],
+        openai_api_key=required[key_name],
     )
 
 
@@ -1012,6 +1015,8 @@ def _slot_free(config: Config, owner_id: int, start_utc: datetime, end_utc: date
 
 
 def _create_meeting(config: Config, payload: dict[str, Any]) -> dict[str, Any]:
+    if getattr(config, "draft_only", False):
+        raise DialogError("Для черновика создание встречи отключено.")
     response = requests.post(
         f"{config.supabase_url}/rest/v1/agency_meetings",
         headers=_headers(config, "return=representation"),
@@ -4043,6 +4048,9 @@ def _transcribe_audio_with_model(
     path: Path,
     model: str,
 ) -> str:
+    api_key = config.transcription_api_key if config.draft_only else config.openai_api_key
+    if not api_key or (config.draft_only and not 0 < path.stat().st_size <= 8 * 1024 * 1024):
+        raise DialogError("Транскрипция недоступна или превышен лимит файла.")
     mime_type = mimetypes.guess_type(path.name)[0] or "audio/ogg"
     _voice_diag_add(
         "transcription_request",
@@ -4053,7 +4061,7 @@ def _transcribe_audio_with_model(
     with path.open("rb") as audio_file:
         response = requests.post(
             "https://api.openai.com/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {config.openai_api_key}"},
+            headers={"Authorization": f"Bearer {api_key}"},
             data={"model": model, "language": "ru", "response_format": "json"},
             files={"file": (path.name, audio_file, mime_type)},
             timeout=120,
@@ -4269,6 +4277,13 @@ async def _incoming_message_text(config: Config, message) -> str:
     if kind == "text":
         return plain_text
 
+    if config.draft_only and kind in {"voice", "audio", "video"}:
+        media = getattr(message, "file", None)
+        size = getattr(media, "size", None)
+        duration = getattr(media, "duration", None)
+        if not (size and 0 < size <= 8 * 1024 * 1024 and duration and 0 < duration <= 30):
+            raise DialogError("Для приёмки разрешены записи до 30 секунд и 8 МБ.")
+
     if kind in {"voice", "audio"}:
         temp_path = await _download_audio_to_temp(message)
         if temp_path is None:
@@ -4276,6 +4291,8 @@ async def _incoming_message_text(config: Config, message) -> str:
 
         try:
             transcript = _transcribe_audio(config, temp_path)
+            if config.draft_only and not transcript:
+                raise DialogError("OpenAI не вернул расшифровку.")
             return (
                 "[Голосовое/аудио сообщение. Распознанный смысл речи:]\n"
                 + transcript
@@ -4286,6 +4303,8 @@ async def _incoming_message_text(config: Config, message) -> str:
     if kind == "video":
         temp_path = await _download_video_to_temp(message)
         if temp_path is None:
+            if config.draft_only:
+                raise DialogError("Входящее видео недоступно.")
             return plain_text
 
         try:
@@ -4294,6 +4313,8 @@ async def _incoming_message_text(config: Config, message) -> str:
                 temp_path,
                 caption=plain_text,
             )
+            if config.draft_only and not summary:
+                raise DialogError("OpenAI не вернул анализ видео.")
             return (
                 "[Видео. Смысл ролика, распознанный по ключевым кадрам и звуку:]\n"
                 + summary
@@ -4306,6 +4327,11 @@ async def _incoming_message_text(config: Config, message) -> str:
 
 def run_sync_owner_once(owner_id: int, owner_name: str, *, initialize_new_dialogs: bool = True) -> dict[str, int]:
     return asyncio.run(sync_owner_once(owner_id, owner_name, initialize_new_dialogs=initialize_new_dialogs))
+
+
+def telegram_acceptance_owner_id() -> int | None:
+    configured = os.getenv("NEONA_TELEGRAM_ACCEPTANCE_OWNER_ID", "").strip()
+    return int(configured) if configured.isdecimal() and int(configured) > 0 else None
 
 
 def _owners(config: Config) -> list[tuple[int, str]]:
@@ -4324,7 +4350,8 @@ def _owners(config: Config) -> list[tuple[int, str]]:
             pass
     # Revoked accounts must not run background Neona replies.
     from agency_access_control import is_agency_access_revoked
-    ids = [id_ for id_ in ids if not is_agency_access_revoked(id_)]
+    acceptance_owner = telegram_acceptance_owner_id()
+    ids = [id_ for id_ in ids if id_ != acceptance_owner and not is_agency_access_revoked(id_)]
     if not ids:
         return []
 

@@ -191,7 +191,7 @@ def remember_dialog_turn(
     # Короткие «ок/спасибо» и жёсткий стоп не требуют второго ИИ-вызова.
     compact = _clip(incoming_text, 4000)
     worth_extracting = len(compact) >= 12 and kind != "hard_stop"
-    if worth_extracting:
+    if worth_extracting and not getattr(config, "draft_only", False):
         try:
             extracted = _semantic_extract(config, compact)
         except Exception:
