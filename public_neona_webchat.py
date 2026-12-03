@@ -163,6 +163,17 @@ def _rate_limit(client_key):
         _HITS_GLOBAL.append(now)
     return True
 
+_BOOKING_WORDS = re.compile(
+    r"встреч|брони|запис[а-яё]*\s+(?:вас|меня|на|в\s+календар)|"
+    r"назнач[а-яё]*\s+(?:вас|меня|на)|appointment|booking|\bbooked\b",
+    re.IGNORECASE,
+)
+_BOOKING_GUIDANCE = (
+    "Этот чат не подтвердил запись встречи. Откройте «Записаться на встречу», "
+    "проверьте время и подтвердите запись в форме."
+)
+
+
 async def public_neona_chat(request):
     origin = request.headers.get("origin", "")
     if origin not in _ALLOWED_ORIGINS:
@@ -254,6 +265,11 @@ async def public_neona_chat(request):
     if not _rate_limit(client_id):
         return _reply({"error": "Лимит обращений временно исчерпан. Попробуйте позже."}, 429, origin)
 
+    display_name, _ = owner_presentation(identity["owner_name"])
+    if _BOOKING_WORDS.search(message):
+        return _reply({"reply": _BOOKING_GUIDANCE, "owner_name": display_name,
+                       "session": session}, origin=origin)
+
     api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     if not api_key:
         return _reply({"error": "Чат пока не подключён к ИИ. Можно связаться с Агентством по кнопке ниже."}, 503, origin)
@@ -301,7 +317,8 @@ async def public_neona_chat(request):
         r"доброе\s+утро|приветствую|привет)[!.,\s—-]*",
         "", answer, flags=re.IGNORECASE
     ).strip() or answer
-    display_name, _ = owner_presentation(identity["owner_name"])
+    if _BOOKING_WORDS.search(answer):
+        answer = _BOOKING_GUIDANCE
     return _reply({"reply":answer[:1600], "owner_name":display_name,
                    "session":session}, origin=origin)
 

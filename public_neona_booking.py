@@ -297,18 +297,41 @@ async def appointment(request):
             return reply({"error":"Лимит записей исчерпан. Свяжитесь с Агентством напрямую."},429,origin)
         from theo_consultant import _table_get, _create_meeting, _load_zoom_link
         source = "Неона — сайт " + session["sid"]
+        form = offer["form"]
+        start = datetime.fromisoformat(form["start"]).astimezone(timezone.utc)
+
+        def lookup(record_id=None):
+            query = {
+                "owner_telegram_id": "eq." + str(session["owner_id"]),
+                "source": "eq." + source,
+                "select": "id,start_at,end_at,status,meeting_format",
+                "limit": 1,
+            }
+            if record_id is not None:
+                query["id"] = "eq." + str(record_id)
+            records = _table_get("agency_meetings", query)
+            return records[0] if records else None
+
+        def verify_record(record):
+            if not record or not record.get("id"):
+                raise RuntimeError("Calendar read-back did not find the booking")
+            if (
+                datetime.fromisoformat(record["start_at"]) != start
+                or datetime.fromisoformat(record["end_at"]) != start + timedelta(minutes=30)
+                or record["meeting_format"] != form["format"]
+                or record["status"] != "Подтверждена"
+            ):
+                raise ValueError("Saved booking differs from the requested slot")
+            return record
+
         def book():
-            found = _table_get("agency_meetings",{
-                "owner_telegram_id":"eq."+str(session["owner_id"]),
-                "source":"eq."+source,"select":"id,start_at", "limit":1})
+            found = lookup()
             if found:
-                return found[0]
-            form = offer["form"]
+                return verify_record(found)
             status = _check_slot(session["owner_id"], form["start"])
             if status != "free":
                 raise ValueError("slot no longer available")
             zoom_link, _ = _load_zoom_link(session["owner_id"]) if form["format"] == "Zoom" else ("","")
-            start = datetime.fromisoformat(form["start"]).astimezone(timezone.utc)
             payload = {
                 "owner_telegram_id":int(session["owner_id"]),
                 "owner_name":str(session["owner_name"]),
@@ -323,7 +346,20 @@ async def appointment(request):
                 "notes":"Публичный сайт: контактный email "+form["email"]+"; пользователь подтвердил запись.",
                 "source":source,
             }
-            return _create_meeting(payload)
+            try:
+                created = _create_meeting(payload)
+            except requests.HTTPError as error:
+                response = error.response
+                if response is not None and response.status_code == 409:
+                    # Unique session conflicts can be a concurrent confirmation.
+                    found = lookup()
+                    if found:
+                        return verify_record(found)
+                    raise ValueError("Slot no longer available") from error
+                raise
+            if not created.get("id"):
+                raise RuntimeError("Calendar insert returned no booking ID")
+            return verify_record(lookup(created["id"]))
         try:
             record = await __import__("asyncio").wait_for(__import__("asyncio").to_thread(book),timeout=25)
         except ValueError:
@@ -331,10 +367,10 @@ async def appointment(request):
         except Exception:
             return reply({"error":"Календарь не подтвердил запись. Обратитесь к Агентству напрямую."},503,origin)
         _booking_rate(_client_ip(request),consume=True)
-        start=datetime.fromisoformat(offer["form"]["start"])
         name,_ = owner_presentation(session["owner_name"])
-        return reply({"booked":True,"slot":_format_slot(start,offer["form"]["timezone"]),
-                      "owner_name":name,"format":offer["form"]["format"]},origin=origin)
+        verified_start = datetime.fromisoformat(record["start_at"])
+        return reply({"booked":True,"slot":_format_slot(verified_start,form["timezone"]),
+                      "owner_name":name,"format":record["meeting_format"]},origin=origin)
     except (ValueError,KeyError,TypeError,AttributeError):
         return reply({"error":"Проверьте данные встречи или обновите страницу."},400,origin)
     except Exception:
