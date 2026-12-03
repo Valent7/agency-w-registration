@@ -58,7 +58,7 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.env = patch.dict(os.environ, {
             "PUBLIC_NEONA_SIGNING_SECRET": "test-signing-key-only-" * 3,
-            "OPENAI_API_KEY": "test-only",
+            "NEONA_OPENAI_API_KEY": "test-only",
         })
         self.env.start()
         self.addCleanup(self.env.stop)

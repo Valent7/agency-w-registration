@@ -4,6 +4,7 @@ The client is restricted to verified, signed partner affiliation. Chat messages 
 not stored here; a confirmed meeting can be written to the internal calendar.
 """
 import asyncio
+import logging
 import os
 import re
 from pathlib import Path
@@ -253,12 +254,13 @@ async def public_neona_chat(request):
     if not _rate_limit(client_id):
         return _reply({"error": "Лимит обращений временно исчерпан. Попробуйте позже."}, 429, origin)
 
-    if not os.getenv("OPENAI_API_KEY", "").strip():
+    api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
+    if not api_key:
         return _reply({"error": "Чат пока не подключён к ИИ. Можно связаться с Агентством по кнопке ниже."}, 503, origin)
 
     def _generate():
         from openai import OpenAI
-        client = OpenAI(timeout=18, max_retries=0)
+        client = OpenAI(api_key=api_key, timeout=18, max_retries=0)
         result = client.responses.create(
             model=os.getenv("PUBLIC_NEONA_MODEL", "gpt-4.1-mini"),
             instructions=(_PROMPT + "\n\nПРОВЕРЕННЫЕ ЗНАНИЯ АГЕНТСТВА:\n" +
@@ -275,7 +277,17 @@ async def public_neona_chat(request):
         answer = await asyncio.wait_for(asyncio.to_thread(_generate), timeout=23)
         if not answer:
             raise ValueError("empty response")
-    except Exception:
+    except Exception as error:
+        code = getattr(error, "code", None)
+        logging.getLogger(__name__).warning(
+            "public_neona_chat_failed kind=%s provider_status=%s provider_code=%s",
+            type(error).__name__, getattr(error, "status_code", None),
+            code if code in (
+                "invalid_api_key", "insufficient_quota", "project_spend_limit_exceeded",
+                "organization_spend_limit_exceeded", "model_not_found",
+                "rate_limit_exceeded", "credit_balance_exhausted",
+            ) else None,
+        )
         return _reply({"error": "Неона временно не может ответить. Попробуйте позже или свяжитесь с Агентством."}, 503, origin)
     if any(term in answer.casefold() for term in (
         "linkedin sales navigator", "mailchimp", "zapier", "hubspot", "getresponse")):

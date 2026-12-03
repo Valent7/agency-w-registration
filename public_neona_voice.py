@@ -5,6 +5,7 @@ transcribed by OpenAI only after the visitor explicitly starts recording and
 presses Stop. This does not send a chat message automatically.
 """
 import asyncio
+import logging
 import os
 import threading
 import time
@@ -104,13 +105,19 @@ async def public_neona_voice(request):
     if length > _MAX_BYTES:
         return _reply({"error": "Запись слишком длинная. Максимум 30 секунд."}, origin, 413)
     try:
-        data = await request.body()
+        payload = bytearray()
+        async for chunk in request.stream():
+            if len(payload) + len(chunk) > _MAX_BYTES:
+                return _reply({"error": "Запись слишком длинная. Максимум 30 секунд."}, origin, 413)
+            payload.extend(chunk)
+        data = bytes(payload)
     except Exception:
         return _reply({"error": "Не удалось принять аудиозапись."}, origin, 400)
     if not _MIN_BYTES <= len(data) <= _MAX_BYTES or not _valid_signature(content_type, data):
         return _reply({"error": "Не удалось прочитать запись. Попробуйте ещё раз."}, origin, 400)
 
-    if not os.getenv("OPENAI_API_KEY", "").strip():
+    api_key = os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip()
+    if not api_key:
         return _reply({"error": "Распознавание речи пока недоступно."}, origin, 503)
 
     # Per signed visitor session (rather than shared Render proxy IP).
@@ -122,7 +129,7 @@ async def public_neona_voice(request):
 
     def transcribe():
         from openai import OpenAI
-        client = OpenAI(timeout=22, max_retries=0)
+        client = OpenAI(api_key=api_key, timeout=22, max_retries=0)
         transcript = client.audio.transcriptions.create(
             model=os.getenv("PUBLIC_NEONA_TRANSCRIPTION_MODEL", "gpt-transcribe"),
             file=(filename, data, content_type),
@@ -131,7 +138,17 @@ async def public_neona_voice(request):
 
     try:
         transcript = await asyncio.wait_for(asyncio.to_thread(transcribe), timeout=27)
-    except Exception:
+    except Exception as error:
+        code = getattr(error, "code", None)
+        logging.getLogger(__name__).warning(
+            "public_neona_voice_failed kind=%s provider_status=%s provider_code=%s",
+            type(error).__name__, getattr(error, "status_code", None),
+            code if code in (
+                "invalid_api_key", "insufficient_quota", "project_spend_limit_exceeded",
+                "organization_spend_limit_exceeded", "model_not_found",
+                "rate_limit_exceeded", "credit_balance_exhausted",
+            ) else None,
+        )
         return _reply({"error": "Не удалось распознать запись. Попробуйте ещё раз или напишите текст."}, origin, 503)
     if not transcript:
         return _reply({"error": "Речь не распознана. Попробуйте говорить ближе к микрофону."}, origin, 422)
