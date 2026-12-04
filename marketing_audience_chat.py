@@ -74,14 +74,28 @@ def approved_neonia_project_portrait(owner_id):
     if store is None:
         return None
     _, state = store.load()
-    return (state.get("neonia_project_portrait", {}).get("approved")
-            or state.get("audience_chat_v2", {}).get("approved"))
+    return _project_portrait_state(state).get("approved")
+
+
+def _project_portrait_state(state):
+    legacy = state.get("audience_chat_v2", {})
+    project = state.get("neonia_project_portrait", {})
+    history = list(legacy.get("approved_history", []))
+    for entry in [legacy.get("approved"), *project.get("approved_history", [])]:
+        if entry and entry not in history:
+            history.append(entry)
+    return {
+        "approved": legacy.get("approved"),
+        "summary": legacy.get("summary"),
+        **project,
+        "approved_history": history,
+    }
 
 
 def render_project_portrait(store, prefix, analyze_project=None):
     """Project materials produce an editable draft in the owner's existing store."""
     revision, state = store.load()
-    chat = state.get("audience_chat_v2", {})
+    chat = _project_portrait_state(state)
     with st.expander("Проект и портрет целевой аудитории", expanded=True):
         approved = chat.get("approved")
         if approved:
@@ -90,7 +104,7 @@ def render_project_portrait(store, prefix, analyze_project=None):
         with st.form(f"{prefix}_project"):
             links = st.text_area("Ссылки на проект", max_chars=8000)
             files = st.file_uploader("Материалы проекта", type=["pdf", "docx", "pptx", "txt", "csv", "xlsx"], accept_multiple_files=True)
-            note = st.text_area("Что важно учесть", max_chars=6000)
+            note = st.text_area("Уточнения о проекте и аудитории", max_chars=6000)
             analyze = st.form_submit_button("Проанализировать проект", disabled=analyze_project is None)
         if analyze_project is None:
             st.caption("Платный анализ проекта доступен после отдельного согласования расходов.")
@@ -101,7 +115,13 @@ def render_project_portrait(store, prefix, analyze_project=None):
                 from neonia_intelligence_v2 import target_profile_for_analysis
                 try:
                     with st.spinner("Неония изучает проект и готовит портрет ЦА…"):
-                        portrait = analyze_project(links, files, note)
+                        answers = state.get("audience_chat_v2", {}).get("answers", [])
+                        interview = list(zip(QUESTIONS, answers))
+                        context = json.dumps({
+                            "уточнения владельца": note,
+                            "необязательные ответы интервью": interview,
+                        }, ensure_ascii=False)
+                        portrait = analyze_project(links, files, context)
                     draft = target_profile_for_analysis(portrait)
                     store.save(revision, {**state, "neonia_project_portrait": {
                         **chat, "summary": draft, "draft_needs_regeneration": False,

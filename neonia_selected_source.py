@@ -25,45 +25,81 @@ def _normalized(value):
     return " ".join(re.findall(r"[^\W_]+", str(value or "").casefold()))
 
 
-def _audience_phrases(approved):
-    """Use literal observable phrases from the owner's approved portrait."""
-    if not isinstance(approved, dict):
-        return ()
-    summary = approved.get("summary") or ""
+# Expressions describe the same observable activity in Russian. A concept
+# can participate in matching only if the approved portrait mentions it.
+ACTIVITIES = (
+    ("Сетевой бизнес", r"сетев\w* (?:бизнес\w*|маркетинг\w*|предпринимател\w*)|сетевик\w*|mlm|млм",
+     r"партн[её]р\w* программ\w*|сетев\w* команд\w*|дистрибьютор\w*|структур\w* партн[её]р\w*",
+     "помощь с повторяющимися вопросами новых партнёров", "Как у вас обычно проходит знакомство новых партнёров с командой?"),
+    ("Владельцы бизнеса", r"владельц\w* бизнеса|владелец бизнеса|мал\w* бизнес\w*|предпринимател\w*|собственник\w*",
+     r"основател\w*|соосновател\w*|собственник\w*|владелец|запуск\w* (?:сервис\w*|бизнес\w*|компани\w*)",
+     "помощь с типовыми обращениями клиентов", "Как устроена работа с первыми обращениями в вашем проекте?"),
+    ("Интернет-бизнес", r"интернет бизнес\w*|онлайн бизнес\w*|интернет магазин\w*|онлайн магазин\w*|маркетплейс\w*",
+     r"(?:интернет|онлайн) магазин\w*|магазин\w* на маркетплейс\w*|селлер\w*|прода[её]м через сайт",
+     "помощь с типовыми вопросами о заказах", "Какие вопросы о заказах вам приходится разъяснять чаще всего?"),
+    ("Набор и обучение команды", r"набор\w* партн[её]р\w*|обучен\w* команд\w*|обучен\w* партн[её]р\w*|наставник\w*|лидер\w* команд\w*",
+     r"набор\w* в команд\w*|подключен\w* партн[её]р\w*|обучен\w* новичк\w*|наставник\w*|куратор\w* (?:команд\w*|по формированию|по обучению)|адаптац\w* новых",
+     "помощь с повторяющимися вопросами при обучении и подключении", "Что обычно вызывает больше всего вопросов у новичков?"),
+)
+AUTHOR_ACTIVITY = re.compile(
+    r"^(?:владелец|собственник\w*|основател\w*|соосновател\w*|куратор\w*|наставник\w*|дистрибьютор\w*|селлер\w*)\b"
+    r"|^(?:я )?[а-яё]+ [а-яё]+ (?:куратор\w*|наставник\w*|основател\w*)\b"
+    r"|\b(?:провожу|проводим|обучаю|обучаем|консультирую|консультируем|руковожу|запускаю|запускаем"
+    r"|управляю|приглашаю|набираю|работаю|работаем|предлагаю|предлагаем|открываю|открываем|продаю|продаём)\b"
+    r"|\b(?:мой|моя|моё|наш|наша|наше)\s+(?:проект\w*|команд\w*|магазин\w*|компани\w*|бизнес\w*)\b"
+)
+UNATTRIBUTED = re.compile(r"^(?:ищу|ищем) (?:работу|вакансию)|^(?:пример|цитата|пересказ|чужая вакансия)\b")
+
+
+def _approved_activities(approved):
+    summary = (approved or {}).get("summary") or ""
     try:
         profile = json.loads(summary)
     except (ValueError, TypeError):
-        profile = {}
+        profile = None
     if isinstance(profile, dict):
-        entries = profile.get("observable_telegram_signals") or profile.get("observable_public_signals") or []
+        signals = [
+            entry for key in ("observable_telegram_signals", "observable_public_signals")
+            for entry in (profile.get(key) or []) if isinstance(entry, str)
+        ]
+        audience = _normalized(" ".join([str(profile.get("who_is_this") or ""), *signals]))
     else:
-        entries = []
-    terms = {_normalized(entry) for entry in entries if isinstance(entry, str)}
-    if not terms:
-        # Legacy free-text portraits can explicitly list observable expressions.
-        match = re.search(r"(?im)^\s*(?:наблюдаемые признаки telegram|признаки поиска telegram)\s*:\s*(.+)$", str(summary))
-        if match:
-            terms = {_normalized(entry) for entry in match.group(1).split(";")}
-        else:
-            # Previously approved portraits may be prose rather than a structured form.
-            # Only use a recognizable audience phrase if the owner approved that phrase.
-            audience = f" {_normalized(summary)} "
-            terms = {phrase for phrase in (
-                "сетевой бизнес", "сетевой маркетинг", "сетевые предприниматели",
-                "владельцы бизнеса", "малый бизнес", "интернет бизнес",
-                "интернет магазин", "набор партнеров", "набор партнёров",
-                "обучение команды", "наставник предпринимателей",
-            ) if f" {phrase} " in audience}
-    return tuple(sorted(term for term in terms if 2 <= len(term.split()) <= 12))
+        audience = _normalized(summary)
+    return tuple(activity for activity in ACTIVITIES if re.search(rf"\b(?:{activity[1]})\b", audience))
 
 
-def _matches_audience(term, text):
-    if f" {term} " in text:
-        return True
-    if term in {"сетевой бизнес", "сетевой маркетинг", "сетевые предприниматели"}:
-        return bool(re.search(r"\bсетевик\w*\b|\bреферальн\w+ ссылк\w*\b|"
-                              r"\bсетев\w+ маркетинг\w*\b", text))
-    return False
+def _attributed_activity(activities, content):
+    # A Telegram author alone does not establish that the business is theirs.
+    # Require an attributed role, owned project or description of their work.
+    for excerpt in re.split(r"[\n.!?;]+", content or ""):
+        phrase = _normalized(excerpt)
+        if not phrase or UNATTRIBUTED.search(phrase) or not AUTHOR_ACTIVITY.search(phrase):
+            continue
+        for activity in activities:
+            if re.search(rf"\b(?:{activity[1]}|{activity[2]})\b", phrase):
+                return activity, " ".join(excerpt.split())[:220]
+    return None
+
+
+def render_candidate_card(st, card):
+    if card.get("source_type") != "telegram_chat" or not card.get("username"):
+        return
+    with st.expander(card.get("name") or "Кандидат"):
+        st.text(f"Контакт: @{card['username']}")
+        st.link_button("Профиль Telegram", f"https://t.me/{card['username']}")
+        for label, field in (
+            ("Подтверждённое наблюдение", "public_info"),
+            ("Сегмент ЦА", "audience_segment"),
+            ("Основание", "recommendation"),
+            ("Возможная польза (предположение)", "possible_product_benefit"),
+            ("Повод для разговора", "conversation_starter"),
+        ):
+            if card.get(field):
+                st.text(f"{label}: {card[field]}")
+        for url in card.get("business_evidence") or []:
+            if isinstance(url, str) and url.startswith("https://t.me/"):
+                st.link_button("Авторская публикация", url)
+        st.text(f"Статус: {card.get('status') or 'Выдан Неонией'}")
 
 
 async def _read(session, api_id, api_hash, chat, min_id, offset_id):
@@ -88,9 +124,9 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
         raise RuntimeError("Выберите и сохраните Telegram-группу или канал.")
     if not chat.get("username"):
         raise RuntimeError("У выбранного сообщества нет доступной публичной ссылки.")
-    terms = _audience_phrases(approved)
-    if not terms:
-        raise RuntimeError("В утверждённом портрете нужны наблюдаемые выражения для бесплатного поиска Telegram.")
+    activities = _approved_activities(approved)
+    if not activities:
+        raise RuntimeError("В утверждённом портрете не распознаны поддерживаемые признаки для поиска в Telegram.")
     now = datetime.now(timezone.utc)
     _find_telegram_wait(owner_id, now)
     key = str(chat["chat_id"])
@@ -141,23 +177,25 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
         if not name or _normalized(name) in known_names or _normalized(user.username) in known_usernames:
             continue
         content = _normalized(message.message)
-        if fingerprint_counts[content] > 3 or not re.search(
-            r"\b(?:я|мы|мой|моя|наш|наша|руковожу|приглашаю|набираю|запускаю)\b", content
-        ):
+        if fingerprint_counts[content] > 3:
             continue
-        text = f" {content} "
-        matched = next((term for term in terms if _matches_audience(term, text)), None)
-        if not matched:
+        evidence = _attributed_activity(activities, message.message)
+        if evidence is None:
             continue
+        (segment, _, _, benefit, starter), excerpt = evidence
         url = f"https://t.me/{chat['username'].lstrip('@')}/{message.id}"
         date = message.date.date().isoformat()
         found.append({
             "telegram_id": user.id, "name": name, "first_name": user.first_name or "",
             "username": user.username, "source_chat_id": int(key), "source_chat_title": chat["title"],
             "source": f"Telegram: {chat['title']}", "source_type": "telegram_chat",
-            "public_info": f"В собственном сообщении от {date} автор говорит о теме «{matched}».",
+            "profile_url": f"https://t.me/{user.username}",
+            "public_info": f"Авторское сообщение от {date}: «{excerpt}»",
+            "audience_segment": segment,
             "business_evidence": [url],
-            "recommendation": f"Авторское сообщение содержит утверждённый признак ЦА: {matched}.",
+            "recommendation": f"Автор связывает себя с деятельностью из сегмента «{segment}».",
+            "possible_product_benefit": benefit,
+            "conversation_starter": starter,
             "telegram_activity_label": f"Публичное сообщение от {date}",
             "status": "Выдан Неонией", "work_state": "available",
         })
@@ -167,6 +205,10 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
         if len(found) == limit:
             break
     summary = f"{chat['title']}: проверено сообщений {len(messages)}, найдено {len(found)}."
+    if not messages:
+        summary += " В доступной странице нет новых материалов."
+    elif not found:
+        summary += " Среди доступных записей нет новых авторов с подтверждённым признаком ЦА."
     if messages and not any(isinstance(message.sender, User) for message in messages):
         summary += " В полученных записях Telegram не показал персональных авторов."
     return found, progress, {

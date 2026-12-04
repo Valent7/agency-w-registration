@@ -10756,7 +10756,8 @@ if telegram_login_valid or remembered_data:
                                 partial(ask_openai, project_key_env="NEONIA_OPENAI_API_KEY"),
                             )
                         render_project_portrait(marketing_store, prefix, project_analyzer)
-                        render_audience_chat(marketing_store, prefix, ask_openai)
+                        with st.expander("Дополнительное интервью о целевой аудитории"):
+                            render_audience_chat(marketing_store, prefix, ask_openai)
                     except Exception:
                         st.error("Маркетинговый чат временно недоступен. Ваши прежние данные сохранены.")
 
@@ -11166,6 +11167,10 @@ if telegram_login_valid or remembered_data:
                         )
 
                         if daily_available_ids:
+                            from neonia_selected_source import render_candidate_card
+
+                            for contact_id in daily_available_ids:
+                                render_candidate_card(st, candidate_by_id[contact_id])
                             chosen_daily_ids = st.multiselect(
                                 "Кого сегодня взять в работу",
                                 options=daily_available_ids,
