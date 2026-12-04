@@ -30,6 +30,31 @@ def load_daily_stories(owner_id):
     return rows[0]["result"] if rows else None
 
 
+def load_story_reply_topics(owner_id):
+    if owner_id != PILOT_OWNER:
+        return None
+    day = datetime.now(BERLIN).date()
+    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:neonia_story_reply_topics:{day}"))
+    rows = telegram._sb_get(TASK_TABLE, {
+        "id": f"eq.{task_id}", "owner_telegram_id": f"eq.{owner_id}",
+        "task_kind": "eq.neonia_story_reply_topics", "select": "result", "limit": 1,
+    })
+    return rows[0]["result"] if rows else None
+
+
+def reserve_story_draft(owner_id, story):
+    if owner_id != PILOT_OWNER:
+        return False
+    day = datetime.now(BERLIN).date()
+    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:story-control-draft:{day}"))
+    return bool(telegram._sb_post(TASK_TABLE, {
+        "id": task_id, "owner_telegram_id": owner_id,
+        "assignment": "Контрольный черновик ответа на Story",
+        "task_kind": "neonia_story_control_draft", "status": "В работе",
+        "result": {"telegram_id": story["telegram_id"], "story_id": story["story_id"]},
+    }, prefer="resolution=ignore-duplicates,return=representation"))
+
+
 def _dedicated_telegram_session():
     session = os.getenv("NEONIA_PILOT_TELEGRAM_SESSION", "").strip()
     if not session:
