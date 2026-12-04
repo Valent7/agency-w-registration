@@ -64,6 +64,6 @@ def selected_chat_details(state):
                 continue
         except (TypeError, ValueError):
             continue
-        if chat.get("type") in {"Группа", "Супергруппа"}:
+        if chat.get("type") in {"Группа", "Супергруппа", "Канал"}:
             return chat
     return None

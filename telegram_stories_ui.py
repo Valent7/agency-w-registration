@@ -24,6 +24,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from PIL import Image
 import imageio_ffmpeg
 from telethon import TelegramClient
+from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
 from telethon.tl.functions.stories import GetAllStoriesRequest
 
@@ -474,13 +475,18 @@ async def fetch_telegram_story_feed(
     excluded_story_keys: set[str] | None = None,
     excluded_author_ids: set[int] | None = None,
     public_captions_only: bool = False,
+    max_pages: int = 100,
 ) -> dict[str, Any]:
     """Берёт следующую партию НОВЫХ активных Stories из всей Telegram-ленты."""
     session_string = _load_session(int(owner_id))
     api_id, api_hash = _api_credentials()
-    client = TelegramClient(StringSession(session_string), api_id, api_hash)
-    await client.connect()
+    client = TelegramClient(
+        StringSession(session_string), api_id, api_hash,
+        flood_sleep_threshold=0, receive_updates=False, request_retries=0,
+        connection_retries=0, auto_reconnect=False,
+    )
     try:
+        await client.connect()
         if not await client.is_user_authorized():
             raise TelegramStoriesError("Telegram-сессия больше не авторизована")
 
@@ -497,7 +503,7 @@ async def fetch_telegram_story_feed(
         pagination_guard = 0
         while bool(getattr(result, "has_more", False)):
             pagination_guard += 1
-            if pagination_guard >= 100:
+            if pagination_guard >= max_pages:
                 break
             next_state = str(getattr(result, "state", "") or "").strip()
             if not next_state:
@@ -1332,6 +1338,17 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         )
 
     if pilot_owner:
+        from neonia_pilot_daily import search_story_reply_topics
+        if st.button("Найти Stories Telegram", key=f"telegram_stories_run_{owner_id}", type="primary"):
+            try:
+                with st.spinner("Читаем публичные Stories и проверяем повторы…"):
+                    result = search_story_reply_topics(owner_id)
+            except FloodWaitError as exc:
+                st.warning(f"Telegram ограничил поиск на {exc.seconds} сек. Повтор остановлен.")
+            except RuntimeError as exc:
+                st.warning(str(exc))
+            except Exception:
+                st.error("Поиск Stories не завершён. Автоматического повтора не будет.")
         if result is None:
             st.info("Сегодняшняя подборка Stories ещё не опубликована.")
     else:
@@ -1384,11 +1401,14 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         m2.metric("Повторов пропущено", skipped_repeats)
         m3.metric("Новых просмотрено", int(result.get("checked", len(stories))))
         m4.metric("Сегодня", f"{len(recommendations)}/{target}")
-        st.caption(
-            "Радар дочитывает все страницы доступной Telegram-ленты. "
-            "Уже просмотренная Story не возвращается; выбранный автор получает "
-            f"паузу {AUTHOR_COOLDOWN_DAYS} дней."
-        )
+        if pilot_owner:
+            st.caption("Показываем до пяти доступных Stories с публичными подписями.")
+        else:
+            st.caption(
+                "Радар дочитывает все страницы доступной Telegram-ленты. "
+                "Уже просмотренная Story не возвращается; выбранный автор получает "
+                f"паузу {AUTHOR_COOLDOWN_DAYS} дней."
+            )
 
     if not pilot_owner:
         _render_recent_story_reply_history(owner_id)
@@ -1473,6 +1493,14 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 height=110,
                 label_visibility="collapsed",
             )
+
+            if pilot_owner:
+                reply = st.session_state[reply_key].strip()
+                approved_key = f"{reply_key}_approved"
+                if reply and st.button("Утвердить текст ответа", key=f"{reply_key}_approve"):
+                    st.session_state[approved_key] = reply
+                if reply and st.session_state.get(approved_key) == reply:
+                    st.success("Текст утверждён для ручной отправки в Telegram.")
 
             registered_key = (
                 f"telegram_story_registered_{owner_id}_{contact_id}_{story_id}"

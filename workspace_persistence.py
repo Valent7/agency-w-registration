@@ -743,7 +743,7 @@ def persist_neonia_source_preference(telegram_id, mode, selected_chat_id=None,
                 int(chat.get("chat_id")) for chat in chats
                 if isinstance(chat, dict)
                 and str(chat.get("chat_id", "")).isdigit()
-                and chat.get("type") in {"Группа", "Супергруппа"}
+                and chat.get("type") in {"Группа", "Супергруппа", "Канал"}
             }
             if chat_id not in allowed:
                 raise RuntimeError(

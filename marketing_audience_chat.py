@@ -69,6 +69,67 @@ def approve_marketing_draft(chat, revision):
             "approved": {"version": revision + 1, "summary": summary}}
 
 
+def approved_neonia_project_portrait(owner_id):
+    store = open_marketing_store(owner_id)
+    if store is None:
+        return None
+    _, state = store.load()
+    return (state.get("neonia_project_portrait", {}).get("approved")
+            or state.get("audience_chat_v2", {}).get("approved"))
+
+
+def render_project_portrait(store, prefix, analyze_project=None):
+    """Project materials produce an editable draft in the owner's existing store."""
+    revision, state = store.load()
+    chat = state.get("audience_chat_v2", {})
+    with st.expander("Проект и портрет целевой аудитории", expanded=True):
+        approved = chat.get("approved")
+        if approved:
+            st.caption(f"Утверждённая версия {approved['version']}")
+            st.text(approved["summary"])
+        with st.form(f"{prefix}_project"):
+            links = st.text_area("Ссылки на проект", max_chars=8000)
+            files = st.file_uploader("Материалы проекта", type=["pdf", "docx", "pptx", "txt", "csv", "xlsx"], accept_multiple_files=True)
+            note = st.text_area("Что важно учесть", max_chars=6000)
+            analyze = st.form_submit_button("Проанализировать проект", disabled=analyze_project is None)
+        if analyze_project is None:
+            st.caption("Платный анализ проекта доступен после отдельного согласования расходов.")
+        if analyze and analyze_project is not None:
+            if not links.strip() and not files:
+                st.warning("Добавьте ссылку или материалы проекта.")
+            else:
+                from neonia_intelligence_v2 import target_profile_for_analysis
+                try:
+                    with st.spinner("Неония изучает проект и готовит портрет ЦА…"):
+                        portrait = analyze_project(links, files, note)
+                    draft = target_profile_for_analysis(portrait)
+                    store.save(revision, {**state, "neonia_project_portrait": {
+                        **chat, "summary": draft, "draft_needs_regeneration": False,
+                    }})
+                except Exception:
+                    st.error("Не удалось сохранить черновик портрета.")
+                else:
+                    st.rerun()
+        draft = chat.get("summary") or (approved or {}).get("summary") or ""
+        with st.form(f"{prefix}_passport_edit_{revision}"):
+            edited = st.text_area("Черновик портрета ЦА", value=draft, max_chars=30000, height=230)
+            save = st.form_submit_button("Сохранить черновик")
+            approve = st.form_submit_button("Утвердить портрет")
+        if (save or approve) and edited.strip():
+            edited = edited.strip()
+            changed = {**chat, "summary": edited, "draft_needs_regeneration": False}
+            if approve:
+                if approved and edited == approved["summary"]:
+                    return
+                changed = approve_marketing_draft({**changed, "approved": approved}, revision)
+            try:
+                store.save(revision, {**state, "neonia_project_portrait": changed})
+            except Exception:
+                st.error("Портрет изменился в другой сессии. Обновите страницу.")
+            else:
+                st.rerun()
+
+
 def render_audience_chat(store, prefix, ask_openai):
     revision, state = store.load()
     chat = state.get("audience_chat_v2", {})

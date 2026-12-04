@@ -5550,6 +5550,45 @@ def prepare_candidates_for_stagirite(
     selected_key = f"neonia_selected_candidates_{owner_id}"
     candidates_key = f"neonia_candidates_{owner_id}"
 
+    if st.session_state.get(daily_source_key) == "chats":
+        from marketing_audience_chat import approved_neonia_project_portrait
+        from neonia_selected_source import find_candidates, selected_chat_details
+        from telegram_scout_worker import _workspace_state
+
+        state = {
+            "daily_source_mode": "chats",
+            "selected_source_chat": st.session_state.get(selected_chat_key),
+            "chats": st.session_state.get(chats_key, []),
+            "candidates": st.session_state.get(candidates_key, []),
+            "source_progress": st.session_state.get(progress_key, {}),
+        }
+        durable, _ = _workspace_state(owner_id)
+        saved_source = selected_chat_details(durable)
+        if not saved_source or str(saved_source["chat_id"]) != str(state["selected_source_chat"]):
+            raise RuntimeError("Выбранный источник изменился. Обновите кабинет.")
+        state["chats"] = [saved_source]
+        excluded = {
+            int(value) for value in [*(exclude_ids or []), *st.session_state.get(processed_key, [])]
+            if str(value).isdigit()
+        }
+        excluded.update(
+            int(item["telegram_id"])
+            for key in (f"neonia_excluded_candidates_{owner_id}", f"neona_first_message_sent_log_{owner_id}")
+            for item in st.session_state.get(key, [])
+            if isinstance(item, dict) and str(item.get("telegram_id")).isdigit()
+        )
+        session = load_telegram_session_from_supabase(owner_id)
+        if not session:
+            raise RuntimeError("Подключите Telegram для выбранного кабинета.")
+        cards, checkpoints, report = find_candidates(
+            owner_id, state, approved_neonia_project_portrait(owner_id),
+            session, min(desired_count, 5), excluded,
+        )
+        st.session_state[candidates_key] = merge_candidate_results(state["candidates"], cards)
+        st.session_state[progress_key] = {**state["source_progress"], "public_message_checkpoints": checkpoints}
+        persist_workspace_if_changed(owner_id, force=True)
+        return report
+
     # Личный список фиксируется как рабочая база первого прохода.
     # Автоматически каждый день его не пересобираем: обновить список можно
     # отдельно через «Поиск контактов», если владелец этого захочет.
@@ -9504,7 +9543,7 @@ if telegram_login_valid or remembered_data:
                                     1
                                     for chat in chats
                                     if chat.get("type")
-                                    in {"Группа", "Супергруппа"}
+                                    in {"Группа", "Супергруппа", "Канал"}
                                 )
                                 channel_count = sum(
                                     1
@@ -9722,14 +9761,12 @@ if telegram_login_valid or remembered_data:
                                 for chat in chats
                                 if isinstance(chat, dict)
                                 and chat.get("type")
-                                in {"Группа", "Супергруппа"}
+                                in {"Группа", "Супергруппа", "Канал"}
                             ]
 
                             if not eligible_chats:
                                 st.info(
-                                    "Сначала загрузите доступные Telegram-группы. "
-                                    "Каналы не подходят: для ежедневной пятёрки "
-                                    "нужен доступ к списку участников."
+                                    "Сначала загрузите доступные группы и каналы Telegram."
                                 )
                             else:
                                 chat_by_id = {
@@ -10705,11 +10742,21 @@ if telegram_login_valid or remembered_data:
                     passport_key = (
                         f"neonia_target_audience_passport_{telegram_id}"
                     )
-                    from marketing_audience_chat import open_marketing_store, render_audience_chat
+                    from marketing_audience_chat import open_marketing_store, render_audience_chat, render_project_portrait
 
                     try:
                         marketing_store = open_marketing_store(telegram_id, create=True)
-                        render_audience_chat(marketing_store, f"marketing_chat_{telegram_id}", ask_openai)
+                        prefix = f"marketing_chat_{telegram_id}"
+                        project_analyzer = None
+                        if (os.getenv("NEONIA_PROJECT_ANALYSIS_APPROVED_OWNER", "").strip() == str(telegram_id)
+                                and os.getenv("NEONIA_OPENAI_API_KEY", "").strip()):
+                            from functools import partial
+                            project_analyzer = partial(
+                                analyze_owner_project_target_profile,
+                                partial(ask_openai, project_key_env="NEONIA_OPENAI_API_KEY"),
+                            )
+                        render_project_portrait(marketing_store, prefix, project_analyzer)
+                        render_audience_chat(marketing_store, prefix, ask_openai)
                     except Exception:
                         st.error("Маркетинговый чат временно недоступен. Ваши прежние данные сохранены.")
 
@@ -11078,10 +11125,8 @@ if telegram_login_valid or remembered_data:
                                 st.error(
                                     "Сегодня подходящих новых кандидатов пока нет. "
                                     "Повторный поиск в той же группе не гарантирует "
-                                    "результат. Проверьте источник в настройках Неонии: "
-                                    "выберите другую доступную Telegram-группу с "
-                                    "недавними сообщениями людей и @username. "
-                                    "Без Вашего выбора источник автоматически не меняется."
+                                    "результат. Неония продолжит в выбранном источнике. "
+                                    "Источник можно изменить в настройках Неонии."
                                 )
                             else:
                                 st.warning(
