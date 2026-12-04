@@ -1350,9 +1350,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             return
 
     st.markdown("### Поводы для ответа" if pilot_owner else "### 🌿 Радар Stories Telegram")
-    if pilot_owner:
-        st.caption("Публичные Stories с темой для личного ответа. Черновик готовится по выбранной карточке.")
-    else:
+    if not pilot_owner:
         st.caption(
             "Неона идёт дальше по всей доступной Telegram-ленте, пропускает уже просмотренные Stories "
             "и недавних авторов, которым уже предлагался ответ, пока не соберёт 5 новых людей. "
@@ -1363,23 +1361,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             "На этапе теста Неона только предлагает текст, ничего сама не отправляет."
         )
 
-    if pilot_owner:
-        from neonia_pilot_daily import search_story_reply_topics
-        if st.button("Найти Stories Telegram", key=f"telegram_stories_run_{owner_id}", type="primary"):
-            try:
-                with st.spinner("Читаем публичные Stories и проверяем повторы…"):
-                    result = search_story_reply_topics(owner_id)
-                    from neona_story_drafts import prepare_selected_replies
-                    prepare_selected_replies(owner_id)
-            except FloodWaitError as exc:
-                st.warning(f"Telegram ограничил поиск на {exc.seconds} сек. Повтор остановлен.")
-            except RuntimeError as exc:
-                st.warning(str(exc))
-            except Exception:
-                st.error("Поиск Stories не завершён. Автоматического повтора не будет.")
-        if result is None:
-            st.info("Сегодняшняя подборка Stories ещё не опубликована.")
-    else:
+    if not pilot_owner:
         cols = st.columns([2.2, 1])
         with cols[0]:
             if st.button(
@@ -1415,45 +1397,12 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 st.rerun()
 
     if not isinstance(result, dict):
+        if pilot_owner:
+            st.info("Готовых комментариев пока нет.")
         return
 
     stories = list(result.get("stories") or [])
     recommendations = list(result.get("recommendations") or [])
-    available_people = int(result.get("available_people") or 0)
-    skipped_repeats = int(result.get("skipped_repeats") or 0)
-    target = int(result.get("target") or DAILY_STORY_TARGET)
-    with st.expander("Статистика поиска") if pilot_owner else st.container(border=True):
-        st.markdown("#### 📊 Статистика Stories")
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Активных авторов", available_people)
-        m2.metric("Повторов пропущено", skipped_repeats)
-        m3.metric("Новых просмотрено", int(result.get("checked", len(stories))))
-        m4.metric("Сегодня", f"{len(recommendations)}/{target}")
-        if not pilot_owner:
-            st.caption(
-                "Радар дочитывает все страницы доступной Telegram-ленты. "
-                "Уже просмотренная Story не возвращается; выбранный автор получает "
-                f"паузу {AUTHOR_COOLDOWN_DAYS} дней."
-            )
-
-    if not pilot_owner:
-        _render_recent_story_reply_history(owner_id)
-
-    if not stories:
-        st.warning(
-            "Сейчас в доступной Telegram-ленте нет активных Stories людей. "
-            "Попробуйте ещё раз позже."
-        )
-        return
-
-    if not recommendations:
-        st.info(
-            "Неона прошла доступные новые Stories, но сейчас не нашла достаточно "
-            "понятного контекста для нового живого ответа. Уже просмотренные Stories "
-            "повторно не показываются."
-        )
-        return
-
     if pilot_owner:
         from neona_story_delivery import reply_state, send_story_reply, stored_replies
         from neona_story_drafts import load_prepared_replies, prepared_reply_for
@@ -1461,15 +1410,33 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             prepared = load_prepared_replies(owner_id, recommendations)
             sent_replies = stored_replies(owner_id, recommendations)
         except Exception:
-            st.error("Не удалось загрузить ответы на Stories.")
+            st.error("Не удалось загрузить комментарии.")
+            return
+        now = datetime.now(UTC)
+        ready = []
+        for item in recommendations:
+            expires = _parse_iso_datetime(item.get("expire_date"))
+            draft = prepared_reply_for(owner_id, item, prepared)
+            if expires and expires > now and str(draft.get("reply") or "").strip():
+                ready.append(item)
+        recommendations = ready
+        if not recommendations:
+            st.info("Готовых комментариев пока нет.")
+            return
+    else:
+        with st.container(border=True):
+            st.markdown("#### 📊 Статистика Stories")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Активных авторов", int(result.get("available_people") or 0))
+            m2.metric("Повторов пропущено", int(result.get("skipped_repeats") or 0))
+            m3.metric("Новых просмотрено", int(result.get("checked", len(stories))))
+            m4.metric("Сегодня", f"{len(recommendations)}/{int(result.get('target') or DAILY_STORY_TARGET)}")
+        _render_recent_story_reply_history(owner_id)
+        if not recommendations:
+            st.info("Пока нет Stories с достаточным контекстом для ответа.")
             return
 
     for item in recommendations:
-        if pilot_owner:
-            expires = _parse_iso_datetime(item.get("expire_date"))
-            if expires is None or expires <= datetime.now(UTC):
-                st.caption("Срок действия одной из Stories истёк.")
-                continue
         idx = int(item.get("story_index") or 0)
         name = str(item.get("name") or "Telegram-контакт")
         username = str(item.get("username") or "").strip()
@@ -1522,9 +1489,9 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                         st.info("Подтверждение отправки ожидается.")
                     continue
                 with st.form(f"{reply_key}_send"):
-                    reply = st.text_area("Ответ", value=draft.get("reply") or "",
+                    reply = st.text_area("Комментарий Неоны", value=draft["reply"],
                         key=reply_key, height=110, max_chars=3000)
-                    send = st.form_submit_button("Отправить ответ")
+                    send = st.form_submit_button("Отправить комментарий")
                 if send:
                     try:
                         receipt = _run(send_story_reply(
