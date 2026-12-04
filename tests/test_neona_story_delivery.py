@@ -1,0 +1,108 @@
+import asyncio
+from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import neona_story_delivery as delivery
+import neona_story_drafts as drafts
+import telegram_stories_ui as ui
+from telethon.tl.types import InputPeerUser, InputReplyToStory, UpdateShortSentMessage
+
+
+class StoryDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime.now(timezone.utc)
+        self.story = {"telegram_id": 456, "story_id": 87, "username": "story_author",
+                      "expire_date": (self.now + timedelta(hours=1)).isoformat()}
+
+    def test_confirmed_edited_text_and_idempotent_send(self):
+        with patch.object(delivery, "_find_telegram_wait"), \
+             patch.object(delivery.storage, "_sb_post", side_effect=[[{}], []]), \
+             patch.object(delivery.storage, "_encrypt_json", return_value="sealed") as seal, \
+             patch.object(delivery.storage, "_sb_patch", return_value=[{}]), \
+             patch.object(delivery, "_send", AsyncMock(return_value=100)) as send:
+            receipt = asyncio.run(delivery.send_story_reply(1, self.story, "  Исправленный текст  ", "", (1, "key")))
+            self.assertEqual(receipt["message_id"], 100)
+            seal.assert_called_once_with({"text": "Исправленный текст"})
+            with self.assertRaises(RuntimeError):
+                asyncio.run(delivery.send_story_reply(1, self.story, "Ещё раз", "", (1, "key")))
+            send.assert_awaited_once()
+
+    @patch.object(delivery, "StringSession")
+    def test_transport_targets_exact_story(self, _session):
+        peer = InputPeerUser(user_id=456, access_hash=100)
+        client = AsyncMock(return_value=UpdateShortSentMessage(id=125, pts=1, pts_count=1, date=self.now))
+        client.get_input_entity.return_value = peer
+        with patch.object(delivery, "TelegramClient", return_value=client):
+            self.assertEqual(asyncio.run(delivery._send("", (1, "key"), self.story, "Готовый ответ", 10)), 125)
+            request = client.await_args.args[0]
+            self.assertIsInstance(request.reply_to, InputReplyToStory)
+            self.assertEqual(request.reply_to.story_id, 87)
+            self.assertEqual(request.peer.user_id, 456)
+
+    def test_dialog_receipt_starts_after_outgoing_id(self):
+        receipt = {"recipient": 456, "story_id": 87, "message_id": 125,
+                   "sent_at": self.now.isoformat(), "encrypted_text": "sealed"}
+        with patch.object(ui.st, "session_state", {}), patch.object(ui, "persist_workspace_if_changed"), \
+             patch.object(delivery.storage, "_decrypt_json", return_value={"text": "Текст"}), \
+             patch.object(ui, "initialize_dialog_after_story_reply") as activate:
+            ui._register_story_reply_for_neona(1, self.story, receipt=receipt)
+            boundary = activate.call_args.kwargs["baseline_incoming_id"]
+            self.assertEqual(boundary, 125)
+            self.assertEqual([msg for msg in [25, 122, 126] if msg > boundary], [126])
+
+    @patch.object(ui, "StringSession")
+    def test_old_text_match_cannot_confirm_current_story(self, _session):
+        old = SimpleNamespace(id=20, out=True, message="Совпадает", reply_to=SimpleNamespace(story_id=87),
+                              date=self.now-timedelta(days=60))
+        async def history(*args, **kwargs):
+            yield old
+        client = AsyncMock()
+        client.is_user_authorized.return_value = True
+        client.iter_messages = history
+        with patch.object(ui, "TelegramClient", return_value=client), \
+             patch.object(ui, "_load_session", return_value=""), patch.object(ui, "_api_credentials", return_value=(1, "key")):
+            with self.assertRaises(ui.TelegramStoriesError):
+                asyncio.run(ui._confirmed_story_reply_cursor(1, 456, 87, "Совпадает", self.now))
+
+    def test_unapproved_or_unfunded_preparation_makes_no_paid_calls(self):
+        with patch.dict(drafts.os.environ, {
+            "NEONA_STORY_PREPARE_APPROVED_OWNER": "", "NEONA_OPENAI_API_KEY": "text",
+            "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
+        }), patch.object(drafts, "_generate") as generate, patch.object(drafts, "_public_content") as content:
+            self.assertEqual(drafts.prepare_selected_replies(1), 0)
+            with patch.dict(drafts.os.environ, {"NEONA_STORY_PREPARE_APPROVED_OWNER": "1"}), \
+                 patch.object(drafts, "_find_telegram_wait"), \
+                 patch.object(drafts, "load_story_reply_topics", return_value={"recommendations": [self.story]}), \
+                 patch.object(drafts, "load_prepared_replies", return_value={}), \
+                 patch.object(drafts, "_reserve", return_value="no_budget"):
+                self.assertEqual(drafts.prepare_selected_replies(1), 0)
+            content.assert_not_called()
+            generate.assert_not_called()
+
+    def test_paid_draft_requires_reservation_and_reads_only_selected_story_once(self):
+        token = drafts._draft_id(1, self.story)
+        media = {"partial_audio": False}
+        with patch.dict(drafts.os.environ, {
+            "NEONA_STORY_PREPARE_APPROVED_OWNER": "1", "NEONA_OPENAI_API_KEY": "text",
+            "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
+        }), patch.object(drafts, "_find_telegram_wait"), \
+             patch.object(ui, "_load_session", return_value=""), \
+             patch.object(ui, "_api_credentials", return_value=(1, "token")), \
+             patch.object(drafts, "load_story_reply_topics", return_value={"recommendations":[self.story]}), \
+             patch.object(drafts, "load_prepared_replies", side_effect=[{}, {token: {"reply": "Готово"}}]), \
+             patch.object(drafts, "_reserve", return_value="reserved") as reserve, \
+             patch.object(drafts, "_public_content", AsyncMock(return_value=media)) as read, \
+             patch.object(drafts, "_generate", return_value={"description": "Содержание", "reply": "Готово"}) as generate, \
+             patch.object(drafts.storage, "_encrypt_json", return_value="sealed"), \
+             patch.object(drafts.storage, "_sb_post", return_value=[{}]):
+            self.assertEqual(drafts.prepare_selected_replies(1), 1)
+            self.assertEqual(drafts.prepare_selected_replies(1), 0)
+            reserve.assert_called_once_with(1, token)
+            read.assert_awaited_once_with("", (1, "token"), self.story, "audio")
+            generate.assert_called_once_with(media, "text")
+
+
+if __name__ == "__main__":
+    unittest.main()

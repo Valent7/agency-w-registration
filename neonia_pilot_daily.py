@@ -53,6 +53,17 @@ def _find_telegram_wait(owner_id, now):
             raise RuntimeError(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.")
 
 
+def _save_telegram_wait(owner_id, seconds):
+    observed = datetime.now(timezone.utc)
+    if not telegram._sb_post(TASK_TABLE, {
+        "owner_telegram_id": owner_id, "task_kind": "neonia_telegram_floodwait",
+        "assignment": "Пауза Telegram", "status": "В работе",
+        "result": {"seconds": seconds,
+                   "until": (observed + timedelta(seconds=seconds)).isoformat()},
+    }):
+        raise RuntimeError("Не подтверждена запись ограничения Telegram.")
+
+
 def search_story_reply_topics(owner_id):
     from telethon.errors import FloodWaitError
     from telegram_stories_ui import fetch_telegram_story_feed, _persisted_story_cooldown_authors
@@ -97,15 +108,7 @@ def search_story_reply_topics(owner_id):
             public_captions_only=True, max_pages=3,
         ), timeout=45))
     except FloodWaitError as exc:
-        observed = datetime.now(timezone.utc)
-        block = telegram._sb_post(TASK_TABLE, {
-            "owner_telegram_id": owner_id, "task_kind": "neonia_telegram_floodwait",
-            "assignment": "Остановка поиска Telegram", "status": "В работе",
-            "result": {"seconds": exc.seconds,
-                       "until": (observed + timedelta(seconds=exc.seconds)).isoformat()},
-        })
-        if not block:
-            raise RuntimeError("Не подтверждена запись ограничения Telegram.")
+        _save_telegram_wait(owner_id, exc.seconds)
         raise
     for item in feed["stories"]:
         caption = re.sub(r"https?://\S+|[@#]\w+", "", item["caption"])
@@ -130,19 +133,6 @@ def search_story_reply_topics(owner_id):
     if saved != result:
         raise RuntimeError("Не удалось подтвердить сохранение подборки Stories.")
     return saved
-
-
-def reserve_story_draft(owner_id, story):
-    if owner_id != PILOT_OWNER:
-        return False
-    day = datetime.now(BERLIN).date()
-    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:story-control-draft:{day}"))
-    return bool(telegram._sb_post(TASK_TABLE, {
-        "id": task_id, "owner_telegram_id": owner_id,
-        "assignment": "Контрольный черновик ответа на Story",
-        "task_kind": "neonia_story_control_draft", "status": "В работе",
-        "result": {"telegram_id": story["telegram_id"], "story_id": story["story_id"]},
-    }, prefer="resolution=ignore-duplicates,return=representation"))
 
 
 def _dedicated_telegram_session():

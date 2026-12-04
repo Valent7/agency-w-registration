@@ -179,7 +179,7 @@ def _transcribe_story_audio(audio_path: Path) -> str:
         return ""
 
 
-def _extract_story_video_context(raw_video: bytes) -> tuple[list[dict[str, str]], str]:
+def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio_seconds=None) -> tuple[list[dict[str, str]], str]:
     """Extract several visual moments plus speech from a short Story video."""
     if not raw_video:
         return [], ""
@@ -203,7 +203,8 @@ def _extract_story_video_context(raw_video: bytes) -> tuple[list[dict[str, str]]
 
         # Sample beginning, middle-ish and later moments. Failed timestamps are
         # harmless on very short clips; at least the first valid frame remains.
-        for index, seconds in enumerate((0.2, 2.5, 5.0, 8.0), start=1):
+        timestamps = (0.2, 2.5, 5.0, 8.0) if max_audio_seconds is None else (0.2, 3.0, 12.0, 24.0)
+        for index, seconds in enumerate(timestamps, start=1):
             frame_path = tmpdir / f"frame_{index}.jpg"
             try:
                 subprocess.run(
@@ -232,6 +233,7 @@ def _extract_story_video_context(raw_video: bytes) -> tuple[list[dict[str, str]]
                 [
                     ffmpeg, "-y", "-loglevel", "error",
                     "-i", str(video_path), "-vn",
+                    *(["-t", str(max_audio_seconds)] if max_audio_seconds is not None else []),
                     "-ac", "1", "-ar", "16000", "-b:a", "48k",
                     str(audio_path),
                 ],
@@ -240,7 +242,7 @@ def _extract_story_video_context(raw_video: bytes) -> tuple[list[dict[str, str]]
                 stderr=subprocess.DEVNULL,
                 timeout=40,
             )
-            transcript = _transcribe_story_audio(audio_path)
+            transcript = (transcribe or _transcribe_story_audio)(audio_path)
         except Exception:
             transcript = ""
 
@@ -259,6 +261,9 @@ def _extract_story_video_context(raw_video: bytes) -> tuple[list[dict[str, str]]
 async def _download_story_preview(
     client: TelegramClient,
     story: Any,
+    *,
+    transcribe=None,
+    max_audio_seconds=None,
 ) -> tuple[str | None, str | None, str, list[dict[str, str]], str]:
     """Read Story media: photo, or several video frames plus speech."""
     media = getattr(story, "media", None)
@@ -288,15 +293,21 @@ async def _download_story_preview(
             label = "видео"
             raw_video = await client.download_media(media, file=bytes)
             if raw_video:
-                frames, transcript = _extract_story_video_context(raw_video)
+                frames, transcript = _extract_story_video_context(
+                    raw_video, transcribe=transcribe, max_audio_seconds=max_audio_seconds,
+                )
                 if frames:
                     raw = base64.b64decode(frames[0]["preview_b64"])
         elif is_document:
             label = "медиа"
             try:
                 raw = await client.download_media(media, file=bytes, thumb=-1)
+            except FloodWaitError:
+                raise
             except Exception:
                 raw = None
+    except FloodWaitError:
+        raise
     except Exception:
         raw = None
 
@@ -892,6 +903,7 @@ async def _confirmed_story_reply_cursor(
     contact_id: int,
     story_id: int,
     expected_text: str,
+    story_date: datetime,
 ) -> tuple[int, int]:
     """Resolve the ACTUAL sent Story reply and the incoming baseline before it.
 
@@ -911,7 +923,6 @@ async def _confirmed_story_reply_cursor(
             async for message in client.iter_messages(entity, limit=100)
         ]
         story_matches = []
-        text_matches = []
         expected_normalized = " ".join(str(expected_text or "").split())
         expected_compact = re.sub(
             r"[\W_]+", "", expected_normalized.casefold(), flags=re.UNICODE
@@ -934,15 +945,13 @@ async def _confirmed_story_reply_cursor(
             outgoing_compact = re.sub(
                 r"[\W_]+", "", outgoing_text.casefold(), flags=re.UNICODE
             )
-            if story_id > 0 and linked_story == story_id:
+            message_date = getattr(message, "date", None)
+            if (story_id > 0 and linked_story == story_id and expected_compact
+                    and outgoing_compact == expected_compact
+                    and message_date is not None and message_date >= story_date):
                 story_matches.append(message)
-            if expected_compact and outgoing_compact == expected_compact:
-                text_matches.append(message)
 
-        # The Story header is the strongest proof that this is the reply the
-        # owner just sent. Text matching remains as a fallback for clients that
-        # omit the Story header in message history.
-        matched = story_matches or text_matches
+        matched = story_matches
         if not matched:
             raise TelegramStoriesError(
                 "Не удалось подтвердить отправленное сообщение в этом чате. "
@@ -967,8 +976,10 @@ async def _confirmed_story_reply_cursor(
 def _register_story_reply_for_neona(
     owner_id: int,
     item: dict[str, Any],
+    *,
+    receipt: dict[str, Any] | None = None,
 ) -> None:
-    """Регистрирует вручную отправленный ответ на Story как вход в диалог Неоны."""
+    """Подключает диалог только после подтверждения Telegram."""
     contact_id = int(item.get("telegram_id") or 0)
     if contact_id <= 0:
         raise TelegramStoriesError("Не найден Telegram ID автора Story")
@@ -976,10 +987,25 @@ def _register_story_reply_for_neona(
     story_id = int(item.get("story_id") or 0)
     reply_key = f"telegram_story_reply_{int(owner_id)}_{contact_id}_{story_id}"
     draft_text = str(st.session_state.get(reply_key, item.get("reply") or ""))
-    baseline_incoming_id, story_reply_message_id = _run(
-        _confirmed_story_reply_cursor(owner_id, contact_id, story_id, draft_text)
-    )
-    sent_at = datetime.now(UTC).isoformat()
+    if receipt is None:
+        story_date = _parse_iso_datetime(item.get("date"))
+        if not draft_text.strip() or story_date is None:
+            raise TelegramStoriesError("Введите отправленный текст ответа на эту Story.")
+        _, story_reply_message_id = _run(
+            _confirmed_story_reply_cursor(owner_id, contact_id, story_id, draft_text, story_date)
+        )
+        sent_at = datetime.now(UTC).isoformat()
+    else:
+        if receipt["recipient"] != contact_id or receipt["story_id"] != story_id:
+            raise TelegramStoriesError("Квитанция относится к другой Story.")
+        from telegram_scout_worker import _decrypt_json
+        draft_text = _decrypt_json(receipt["encrypted_text"])["text"]
+        story_reply_message_id = int(receipt["message_id"])
+        sent_at = receipt["sent_at"]
+    # Telegram message IDs are increasing within a dialog. Starting at the
+    # verified outgoing ID excludes every earlier incoming, including gaps
+    # that were not visible in the history page.
+    baseline_incoming_id = story_reply_message_id
 
     initialize_dialog_after_story_reply(
         int(owner_id),
@@ -1343,6 +1369,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             try:
                 with st.spinner("Читаем публичные Stories и проверяем повторы…"):
                     result = search_story_reply_topics(owner_id)
+                    from neona_story_drafts import prepare_selected_replies
+                    prepare_selected_replies(owner_id)
             except FloodWaitError as exc:
                 st.warning(f"Telegram ограничил поиск на {exc.seconds} сек. Повтор остановлен.")
             except RuntimeError as exc:
@@ -1394,16 +1422,14 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     available_people = int(result.get("available_people") or 0)
     skipped_repeats = int(result.get("skipped_repeats") or 0)
     target = int(result.get("target") or DAILY_STORY_TARGET)
-    with st.container(border=True):
+    with st.expander("Статистика поиска") if pilot_owner else st.container(border=True):
         st.markdown("#### 📊 Статистика Stories")
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Активных авторов", available_people)
         m2.metric("Повторов пропущено", skipped_repeats)
         m3.metric("Новых просмотрено", int(result.get("checked", len(stories))))
         m4.metric("Сегодня", f"{len(recommendations)}/{target}")
-        if pilot_owner:
-            st.caption("Показываем до пяти доступных Stories с публичными подписями.")
-        else:
+        if not pilot_owner:
             st.caption(
                 "Радар дочитывает все страницы доступной Telegram-ленты. "
                 "Уже просмотренная Story не возвращается; выбранный автор получает "
@@ -1428,6 +1454,16 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         )
         return
 
+    if pilot_owner:
+        from neona_story_delivery import reply_state, send_story_reply, stored_replies
+        from neona_story_drafts import load_prepared_replies, prepared_reply_for
+        try:
+            prepared = load_prepared_replies(owner_id, recommendations)
+            sent_replies = stored_replies(owner_id, recommendations)
+        except Exception:
+            st.error("Не удалось загрузить ответы на Stories.")
+            return
+
     for item in recommendations:
         if pilot_owner:
             expires = _parse_iso_datetime(item.get("expire_date"))
@@ -1443,6 +1479,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             f"telegram_story_reply_{owner_id}_{contact_id}_{story_id}"
         )
 
+        draft = prepared_reply_for(owner_id, item, prepared) if pilot_owner else {}
         with st.container(border=True):
             st.markdown(f"#### {name}")
             if username:
@@ -1453,11 +1490,13 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 except Exception:
                     pass
             caption = str(item.get("caption") or "").strip()
-            if caption:
-                st.write(f"**Подпись Story:** {caption}")
-            reason = str(item.get("reason") or "").strip()
-            if reason:
-                st.caption(f"Почему Неона выбрала эту Story: {reason}")
+            description = draft.get("description") or caption
+            if description:
+                st.write(description)
+            if not pilot_owner:
+                reason = str(item.get("reason") or "").strip()
+                if reason:
+                    st.caption(f"Почему Неона выбрала эту Story: {reason}")
 
             story_url = str(item.get("story_url") or "").strip()
             if story_url:
@@ -1465,42 +1504,59 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             else:
                 st.caption("У автора нет публичного username — откройте его Story в ленте Telegram.")
 
+            if pilot_owner:
+                receipt = reply_state(owner_id, item, sent_replies)
+                legacy_log = st.session_state.get(f"neona_first_message_sent_log_{owner_id}", [])
+                if not receipt and any(
+                    isinstance(event, dict) and event.get("kind") == "story_reply"
+                    and str(event.get("telegram_id")) == str(contact_id)
+                    and str(event.get("story_id")) == str(story_id)
+                    for event in (legacy_log if isinstance(legacy_log, list) else [])
+                ):
+                    st.info("Ответ уже зарегистрирован в прежней версии.")
+                    continue
+                if receipt:
+                    if receipt["status"] == "Выполнено" and receipt["result"].get("message_id"):
+                        st.success("Ответ отправлен.")
+                    else:
+                        st.info("Подтверждение отправки ожидается.")
+                    continue
+                with st.form(f"{reply_key}_send"):
+                    reply = st.text_area("Ответ", value=draft.get("reply") or "",
+                        key=reply_key, height=110, max_chars=3000)
+                    send = st.form_submit_button("Отправить ответ")
+                if send:
+                    try:
+                        receipt = _run(send_story_reply(
+                            owner_id, item, reply, _load_session(owner_id), _api_credentials(),
+                        ))
+                    except ValueError as exc:
+                        st.warning(str(exc))
+                    except FloodWaitError as exc:
+                        st.warning(f"Telegram приостановил отправку на {exc.seconds} сек.")
+                    except Exception:
+                        st.error("Отправка не подтверждена. Повтор из кабинета отключён.")
+                    else:
+                        st.success("Ответ отправлен.")
+                        if os.getenv("NEONA_STORY_FOLLOWUP_APPROVED_OWNER", "").strip() == str(owner_id):
+                            try:
+                                _register_story_reply_for_neona(owner_id, item, receipt=receipt)
+                            except Exception:
+                                st.warning("Ответ отправлен. Подключение Неоны не подтверждено.")
+                continue
+
             if result.get("delegation_core_version") is not None:
                 st.markdown("**Ваш ответ на Story:**")
             else:
                 st.markdown("**Ответ Неоны:**")
             if reply_key not in st.session_state:
                 st.session_state[reply_key] = str(item.get("reply") or "")
-            if pilot_owner:
-                from neonia_pilot_daily import reserve_story_draft
-                if st.button("Поручить Неоне подготовить черновик", key=f"{reply_key}_draft"):
-                    try:
-                        if not os.getenv("NEONA_OPENAI_API_KEY", "").strip():
-                            st.error("Ключ текстовых ответов Неоны не настроен.")
-                        elif not reserve_story_draft(owner_id, item):
-                            st.info("Контрольный черновик на сегодня уже выбран.")
-                        else:
-                            drafts = _analyze_story_feed([item])
-                            if drafts:
-                                st.session_state[reply_key] = drafts[0]["reply"]
-                            else:
-                                st.warning("Неона не вернула черновик.")
-                    except Exception:
-                        st.error("Не удалось подготовить черновик. Автоматического повтора не будет.")
             st.text_area(
                 "Ответ на Story",
                 key=reply_key,
                 height=110,
                 label_visibility="collapsed",
             )
-
-            if pilot_owner:
-                reply = st.session_state[reply_key].strip()
-                approved_key = f"{reply_key}_approved"
-                if reply and st.button("Утвердить текст ответа", key=f"{reply_key}_approve"):
-                    st.session_state[approved_key] = reply
-                if reply and st.session_state.get(approved_key) == reply:
-                    st.success("Текст утверждён для ручной отправки в Telegram.")
 
             registered_key = (
                 f"telegram_story_registered_{owner_id}_{contact_id}_{story_id}"
@@ -1537,7 +1593,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                     "человека и не затронет старую переписку."
                 )
                 if st.button(
-                    "✅ Ответ на Story отправлен",
+                    "Подтвердить ответ, отправленный в Telegram",
+                    disabled=not st.session_state[reply_key].strip(),
                     key=f"telegram_story_sent_{owner_id}_{contact_id}_{story_id}",
                     type="primary",
                     use_container_width=True,
@@ -1555,8 +1612,5 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                             + str(exc)
                         )
 
-    st.caption(
-        "Ответ на Story по-прежнему отправляется вручную. После кнопки «Ответ на Story отправлен» "
-        "Неона подключается только к продолжению диалога: ждёт новый входящий ответ, ведёт "
-        "разговор и даёт материалы Агентства W только после интереса или согласия человека."
-    )
+    if not pilot_owner:
+        st.caption("Неона продолжает общение после подтверждённого ответа на Story.")
