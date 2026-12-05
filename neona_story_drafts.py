@@ -103,15 +103,14 @@ async def _public_content(session, api, item, audio_key):
                       and story.public and story.expire_date > datetime.now(timezone.utc)), None)
         if story is None:
             return None
+        caption = str(story.caption or "").strip()[:1400]
         document = getattr(story.media, "document", None)
         if int(getattr(document, "size", 0) or 0) > 8 * 1024 * 1024:
-            return None
-        preview, mime, media_kind, frames, transcript = await _download_story_preview(
-            client, story, transcribe=transcribe, max_audio_seconds=30,
-        )
-        caption = str(story.caption or "").strip()[:1400]
-        if story.media and not preview and not frames:
-            return None
+            preview, mime, media_kind, frames, transcript = "", "", "видео", [], ""
+        else:
+            preview, mime, media_kind, frames, transcript = await _download_story_preview(
+                client, story, transcribe=transcribe, max_audio_seconds=30,
+            )
         if not (caption or preview or frames or transcript):
             return None
         return {"caption": caption, "preview": preview, "mime": mime,
