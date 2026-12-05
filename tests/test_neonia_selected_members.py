@@ -37,3 +37,10 @@ def test_open_invitation_is_not_a_personal_role_without_attribution():
     audience = selected._approved_activities({"summary": "Обучение партнёров, лидер команды"})
     assert selected._attributed_activity(audience, "Набор в команду, обучение новичков.") is None
     assert selected._attributed_activity(audience, "Светлана Орлова — наставник команды.", name="Светлана Орлова")
+
+
+def test_role_needs_context_and_announcement_about_third_parties_is_not_attributed():
+    audience = selected._approved_activities({"summary": "Владельцы бизнеса"})
+    assert selected._attributed_activity(audience, "Founder.", profile=True) is None
+    assert selected._attributed_activity(audience, "Церемония награждения основателей") is None
+    assert selected._attributed_activity(audience, "Founder of Solidar Club.", profile=True)

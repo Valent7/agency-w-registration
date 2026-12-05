@@ -44,9 +44,7 @@ ACTIVITIES = (
      "помощь с повторяющимися вопросами при обучении и подключении", "Что обычно вызывает больше всего вопросов у новичков?"),
 )
 AUTHOR_ACTIVITY = re.compile(
-    r"^(?:владелец|собственник\w*|основател\w*|соосновател\w*|куратор\w*|наставник\w*|дистрибьютор\w*|селлер\w*)\b"
-    r"|^(?:я )?[а-яё]+ [а-яё]+ (?:куратор\w*|наставник\w*|основател\w*)\b"
-    r"|\b(?:провожу|проводим|обучаю|обучаем|консультирую|консультируем|руковожу|запускаю|запускаем"
+    r"\b(?:провожу|проводим|обучаю|обучаем|консультирую|консультируем|руковожу|запускаю|запускаем"
     r"|управляю|приглашаю|набираю|работаю|работаем|предлагаю|предлагаем|открываю|открываем|продаю|продаём)\b"
     r"|\b(?:мой|моя|моё|наш|наша|наше)\s+(?:проект\w*|команд\w*|магазин\w*|компани\w*|бизнес\w*)\b"
 )
@@ -91,7 +89,9 @@ def _attributed_activity(activities, content, *, profile=False, name="", usernam
         own_name = _normalized(name)
         role_line = phrase.removeprefix(own_name + " ") if own_name else phrase
         direct_contact = bool(username and re.search(rf"(?<!\w)@{re.escape(username)}\b", excerpt, re.I))
-        if not (AUTHOR_ACTIVITY.search(phrase) or ROLE_LABEL.search(role_line)
+        role = ROLE_LABEL.match(role_line)
+        named_activity = bool(role and role_line[role.end():].strip())
+        if not (AUTHOR_ACTIVITY.search(phrase) or named_activity
                 or (not profile and direct_contact and OWN_OFFER.search(phrase))):
             continue
         for activity in activities:
