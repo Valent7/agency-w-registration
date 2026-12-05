@@ -42,6 +42,10 @@ def load_story_reply_topics(owner_id):
     return rows[0]["result"] if rows else None
 
 
+class TelegramSearchPaused(RuntimeError):
+    """An existing Telegram cooldown still applies."""
+
+
 def _find_telegram_wait(owner_id, now):
     rows = telegram._sb_get(TASK_TABLE, {
         "owner_telegram_id": f"eq.{owner_id}", "task_kind": "eq.neonia_telegram_floodwait",
@@ -50,7 +54,7 @@ def _find_telegram_wait(owner_id, now):
     if rows:
         until = datetime.fromisoformat(rows[0]["result"]["until"])
         if until > now:
-            raise RuntimeError(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.")
+            raise TelegramSearchPaused(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.")
 
 
 def _save_telegram_wait(owner_id, seconds):
@@ -66,11 +70,11 @@ def _save_telegram_wait(owner_id, seconds):
 
 def search_story_reply_topics(owner_id):
     from telethon.errors import FloodWaitError
-    from telegram_stories_ui import fetch_telegram_story_feed, _persisted_story_cooldown_authors
+    from telegram_stories_ui import TelegramStoriesError, fetch_telegram_story_feed, _persisted_story_cooldown_authors
     import re
 
     if owner_id != PILOT_OWNER:
-        raise RuntimeError("Поиск Stories недоступен для этого кабинета.")
+        raise TelegramStoriesError("Поиск Stories недоступен для этого кабинета.")
     now = datetime.now(timezone.utc)
     day = now.astimezone(BERLIN).date()
     _find_telegram_wait(owner_id, now)
@@ -89,11 +93,11 @@ def search_story_reply_topics(owner_id):
     if not inserted:
         if prior:
             return prior
-        raise RuntimeError("Поиск Stories уже запущен или ранее прерван.")
+        raise TelegramStoriesError("Поиск Stories уже запущен или ранее прерван.")
     authors = _persisted_story_cooldown_authors(owner_id)
     state, _ = telegram._workspace_state(owner_id)
     if not state:
-        raise RuntimeError("Не удалось проверить историю Stories.")
+        raise TelegramStoriesError("Не удалось проверить историю Stories.")
     previous = telegram._sb_get(TASK_TABLE, {
         "owner_telegram_id": f"eq.{owner_id}", "task_kind": "eq.neonia_story_reply_topics",
         "created_at": f"gte.{(now - timedelta(days=30)).isoformat()}", "select": "result",
@@ -133,7 +137,7 @@ def search_story_reply_topics(owner_id):
     }, prefer="resolution=merge-duplicates,return=representation")
     saved = load_story_reply_topics(owner_id)
     if saved != result:
-        raise RuntimeError("Не удалось подтвердить сохранение подборки Stories.")
+        raise TelegramStoriesError("Не удалось подтвердить сохранение подборки Stories.")
     return saved
 
 

@@ -82,6 +82,19 @@ class StoryDeliveryTest(unittest.TestCase):
             content.assert_not_called()
             generate.assert_not_called()
 
+    def test_radar_keeps_search_button_when_storage_is_unavailable(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string(
+            "from telegram_stories_ui import render_telegram_stories_radar\n"
+            f"render_telegram_stories_radar({pilot.PILOT_OWNER})"
+        )
+        with patch.object(pilot, "load_story_reply_topics", side_effect=TimeoutError):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual([button.label for button in app.button], ["Найти 5 Stories"])
+        self.assertIn("TimeoutError", app.error[0].value)
+
     def test_manual_radar_displays_persisted_draft_after_next_story_fails(self):
         from streamlit.testing.v1 import AppTest
 

@@ -1341,16 +1341,42 @@ def render_telegram_stories_radar(owner_id: int) -> None:
 
     from neonia_delegation_policy import PILOT_OWNER
     pilot_owner = owner_id == PILOT_OWNER
+    st.markdown("### Радар Stories Telegram" if pilot_owner else "### 🌿 Радар Stories Telegram")
     if pilot_owner:
-        from neonia_pilot_daily import load_story_reply_topics
+        from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
+        from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, load_story_reply_topics
+
+        if st.button(
+            "Найти 5 Stories", key=f"telegram_stories_run_{owner_id}",
+            type="primary", use_container_width=True,
+        ):
+            with st.spinner("Неония ищет актуальные Stories, Неона готовит комментарии…"):
+                try:
+                    search_and_prepare_replies(owner_id)
+                except FloodWaitError as exc:
+                    try:
+                        _find_telegram_wait(owner_id, datetime.now(UTC))
+                    except TelegramSearchPaused as pause:
+                        st.warning(str(pause))
+                    except requests.RequestException:
+                        st.warning(f"Telegram ограничил чтение на {exc.seconds} сек. Проверить запись паузы не удалось.")
+                    else:
+                        st.warning(f"Telegram ограничил чтение на {exc.seconds} сек.")
+                except (StoryPreparationUnavailable, TelegramStoriesError, TelegramSearchPaused) as exc:
+                    st.warning(str(exc))
+                except requests.HTTPError as exc:
+                    code = exc.response.status_code if exc.response is not None else "неизвестен"
+                    st.warning(f"Хранилище Stories отклонило запрос. Код HTTP {code}.")
+                except (TimeoutError, requests.Timeout):
+                    st.warning("Истекло время ожидания Telegram или хранилища Stories.")
+                except Exception as exc:
+                    st.warning(f"Операция Stories прервана. Тип ошибки: {type(exc).__name__}.")
         try:
             result = load_story_reply_topics(owner_id)
-        except Exception:
-            st.error("Не удалось загрузить сохранённую подборку Stories.")
+        except Exception as exc:
+            st.error(f"Не удалось загрузить сохранённую подборку Stories. Тип ошибки: {type(exc).__name__}.")
             return
-
-    st.markdown("### Поводы для ответа" if pilot_owner else "### 🌿 Радар Stories Telegram")
-    if not pilot_owner:
+    else:
         st.caption(
             "Неона идёт дальше по всей доступной Telegram-ленте, пропускает уже просмотренные Stories "
             "и недавних авторов, которым уже предлагался ответ, пока не соберёт 5 новых людей. "
@@ -1360,32 +1386,6 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             "В Telegram ответ на Story — это личное сообщение автору, а не публичный комментарий. "
             "На этапе теста Неона только предлагает текст, ничего сама не отправляет."
         )
-
-    if pilot_owner and st.button(
-        "Найти 5 Stories", key=f"telegram_stories_run_{owner_id}",
-        type="primary", use_container_width=True,
-    ):
-        from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
-        from neonia_pilot_daily import _find_telegram_wait
-
-        with st.spinner("Неония ищет актуальные Stories, Неона готовит комментарии…"):
-            try:
-                search_and_prepare_replies(owner_id)
-            except FloodWaitError:
-                try:
-                    _find_telegram_wait(owner_id, datetime.now(UTC))
-                except RuntimeError as exc:
-                    st.warning(str(exc))
-                else:
-                    st.warning("Telegram временно приостановил чтение Stories.")
-            except StoryPreparationUnavailable as exc:
-                st.warning(str(exc))
-            except Exception:
-                st.warning("Поиск или подготовка прерваны. Ранее сохранённые комментарии доступны ниже.")
-            try:
-                result = load_story_reply_topics(owner_id)
-            except Exception:
-                st.warning("Не удалось обновить выдачу. Откройте раздел ещё раз.")
 
     if not pilot_owner:
         cols = st.columns([2.2, 1])

@@ -139,7 +139,12 @@ def _generate(content, text_key):
         headers={"Authorization": f"Bearer {text_key}"},
         json={"model": "gpt-5.4-mini", "instructions": INSTRUCTIONS,
               "input": [{"role": "user", "content": inputs}], "max_output_tokens": 400,
-              "text": {"format": {"type": "json_object"}}, "store": False}, timeout=45,
+              "text": {"format": {
+                  "type": "json_schema", "name": "story_comment", "strict": True,
+                  "schema": {"type": "object", "properties": {
+                      "description": {"type": "string"}, "reply": {"type": "string"},
+                  }, "required": ["description", "reply"], "additionalProperties": False},
+              }}, "store": False}, timeout=45,
     )
     response.raise_for_status()
     value = json.loads(_extract_response_text(response.json()))
@@ -179,7 +184,11 @@ def prepare_selected_replies(owner_id, *, report_block=False):
             continue
         if decision != "reserved":
             if report_block:
-                raise StoryPreparationUnavailable("Не удалось зарезервировать расход в действующем лимите Неоны.")
+                reason = {
+                    "no_budget": "Резерв Неоны для этого кабинета не настроен.",
+                    "limit_reached": "Достигнут действующий суточный или месячный лимит Неоны.",
+                }.get(decision, "Хранилище не подтвердило резерв Неоны.")
+                raise StoryPreparationUnavailable(reason)
             break
         try:
             evidence = asyncio.run(asyncio.wait_for(
@@ -191,7 +200,18 @@ def prepare_selected_replies(owner_id, *, report_block=False):
         if evidence is None:
             draft = {"description": "Содержание Story недоступно.", "reply": ""}
         else:
-            draft = _generate(evidence, text_key)
+            try:
+                draft = _generate(evidence, text_key)
+            except requests.HTTPError as exc:
+                code = exc.response.status_code if exc.response is not None else None
+                reason = {
+                    401: "OpenAI отклонил выделенный текстовый ключ Неоны.",
+                    403: "Проект Неоны не имеет доступа к модели OpenAI.",
+                    429: "OpenAI ограничил запросы проекта Неоны. Проверьте квоту и частоту запросов.",
+                }.get(code, f"OpenAI отклонил подготовку комментария. Код HTTP {code or 'неизвестен'}.")
+                raise StoryPreparationUnavailable(reason) from exc
+            except (TimeoutError, requests.Timeout) as exc:
+                raise StoryPreparationUnavailable("OpenAI не ответил вовремя. Резерв операции сохранён.") from exc
             if evidence["partial_audio"]:
                 draft["description"] += " Звук доступен не полностью."
         if not storage._sb_post(TASK_TABLE, {
@@ -199,7 +219,7 @@ def prepare_selected_replies(owner_id, *, report_block=False):
             "assignment": "Подготовленный ответ Неоны", "status": "Выполнено",
             "result": {"encrypted_draft": storage._encrypt_json(draft)},
         }, prefer="resolution=ignore-duplicates,return=representation"):
-            raise RuntimeError("Запись результата анализа не подтверждена.")
+            raise StoryPreparationUnavailable("Хранилище не подтвердило запись комментария Неоны.")
         count += bool(draft["reply"])
     return count
 
