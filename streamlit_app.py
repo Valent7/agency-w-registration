@@ -10799,34 +10799,10 @@ if telegram_login_valid or remembered_data:
                         st.error("Маркетинговый чат временно недоступен. Ваши прежние данные сохранены.")
 
                 elif selected_agent == "Неона":
-                    st.markdown("### 💬 Чат с Неоной")
-                    st.caption("Рабочие поручения владельца доступны независимо от дневной выдачи.")
-                    secretary_key = f"neona_owner_secretary_{telegram_id}"
-                    secretary_history = st.session_state.get(secretary_key, [])
-                    for role, text in secretary_history:
-                        with st.chat_message(role):
-                            st.markdown(text)
-                    with st.form(f"{secretary_key}_form", clear_on_submit=True):
-                        secretary_request = st.text_area("Задание Неоне", max_chars=4000)
-                        secretary_submit = st.form_submit_button("Подготовить ответ")
-                    if secretary_submit and secretary_request.strip():
-                        transcript = secretary_history[-10:] + [("user", secretary_request.strip())]
-                        from marketing_audience_chat import knowledge_for_owner
-                        try:
-                            marketing_knowledge = knowledge_for_owner(telegram_id, "neona")
-                        except Exception:
-                            marketing_knowledge = None
-                        secretary_answer = ask_openai(
-                            "Ты Неона, секретарь-референт Агентства W. Отвечай владельцу по существу. "
-                            "Готовь черновики и помогай организовать работу. Не обещай внешних действий "
-                            "и не утверждай, что сообщение отправлено или встреча назначена.",
-                            json.dumps({"dialogue": transcript, "approved_marketing_context": marketing_knowledge}, ensure_ascii=False),
-                            project_key_env="NEONA_OPENAI_API_KEY",
-                        )
-                        st.session_state[secretary_key] = (
-                            transcript + [("assistant", secretary_answer)]
-                        )[-12:]
-                        st.rerun()
+                    from neona_first_message_editor import render_owner_chat
+                    from marketing_audience_chat import knowledge_for_owner
+
+                    render_owner_chat(int(telegram_id), ask_openai, knowledge_for_owner)
 
                     st.caption(
                         "Неона получает только людей, которых выбрал владелец. "
@@ -10979,13 +10955,6 @@ if telegram_login_valid or remembered_data:
 
                     # История знакомых хранится постоянно, но "сегодняшняя работа"
                     # должна начинаться заново каждый день.
-                    from neona_first_message_editor import render_wishes, transcribe_instruction
-
-                    try:
-                        render_wishes(int(telegram_id), transcribe_instruction)
-                    except (requests.RequestException, RuntimeError, ValueError):
-                        st.warning("Не удалось загрузить сохранённые пожелания Неоны.")
-
                     today_work_date = datetime.now(
                         ZoneInfo("Europe/Berlin")
                     ).date().isoformat()

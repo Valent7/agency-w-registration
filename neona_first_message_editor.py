@@ -1,5 +1,6 @@
 """Owner-controlled first outreach for candidates from the selected Telegram source."""
 from hashlib import sha256
+import json
 import os
 from uuid import NAMESPACE_URL, uuid5
 
@@ -89,24 +90,59 @@ def save_wishes(owner_id, text):
     }, prefer="resolution=merge-duplicates,return=representation")
 
 
-def render_wishes(owner_id, transcribe):
-    st.markdown("#### Мои пожелания к первым сообщениям")
-    key = f"neona_owner_wishes_{owner_id}"
-    with st.form(key, enter_to_submit=False):
-        written = st.text_area("Общие пожелания", value=read_wishes(owner_id), max_chars=3000)
-        audio = st.audio_input("Голосовые пожелания", key=key + "_audio")
-        submit = st.form_submit_button("Сохранить пожелания")
-    if not submit:
+def render_owner_chat(owner_id, ask_openai, knowledge_for_owner):
+    st.markdown("### 💬 Чат с Неоной")
+    st.caption("Напишите или надиктуйте задание. Общие пожелания можно сохранить прямо в чате.")
+    history_key = f"neona_owner_secretary_{owner_id}"
+    history = st.session_state.get(history_key, [])
+    for role, text in history:
+        with st.chat_message(role):
+            st.markdown(text)
+
+    with st.form(f"{history_key}_form", clear_on_submit=True, enter_to_submit=False):
+        written = st.text_area("Задание Неоне", max_chars=4000)
+        audio = st.audio_input("Микрофон для задания Неоне")
+        remember = st.checkbox("Сохранить как общие пожелания к первым сообщениям")
+        submitted = st.form_submit_button("Отправить задание Неоне")
+    if not submitted:
         return
+    if not written.strip() and audio is None:
+        st.warning("Напишите или запишите задание Неоне.")
+        return
+
     try:
-        if audio:
-            spoken = voice_text(owner_id, 0, audio, transcribe, action="wishes_audio")
-            written = "\n".join(filter(None, (written.strip(), spoken.strip())))
-        if not save_wishes(owner_id, written.strip()):
-            raise RuntimeError("Хранилище не подтвердило запись пожеланий.")
-        st.success("Пожелания сохранены.")
-    except (RuntimeError, ValueError, requests.RequestException) as exc:
-        st.warning(str(exc) if isinstance(exc, (RuntimeError, ValueError)) else "Не удалось сохранить пожелания.")
+        wishes = read_wishes(owner_id)
+        spoken = voice_text(owner_id, 0, audio, transcribe_instruction, action="owner_chat_audio") if audio else ""
+        instruction = "\n".join(filter(None, (written.strip(), spoken)))
+        dialogue = history[-10:] + [("user", instruction)]
+        if remember:
+            previous = wishes.strip()
+            additions = [line for line in instruction.splitlines() if line and line not in previous.splitlines()]
+            combined = "\n".join(filter(None, (previous, *dict.fromkeys(additions))))
+            if len(combined) > 3000:
+                raise ValueError("Общие пожелания занимают более 3000 символов. Сократите новое пожелание.")
+            if combined != previous and not save_wishes(owner_id, combined):
+                raise RuntimeError("Хранилище не подтвердило запись пожеланий.")
+            answer = "Пожелания сохранены. Учту их при подготовке следующих первых сообщений."
+        else:
+            try:
+                marketing_knowledge = knowledge_for_owner(owner_id, "neona")
+            except Exception:
+                marketing_knowledge = None
+            answer = ask_openai(
+                "Ты Неона, секретарь-референт Агентства W. Отвечай владельцу по существу. "
+                "Готовь черновики и помогай организовать работу. Не обещай внешних действий "
+                "и не утверждай, что сообщение отправлено или встреча назначена.",
+                json.dumps({"dialogue": dialogue, "approved_marketing_context": marketing_knowledge,
+                            "first_message_owner_wishes": wishes}, ensure_ascii=False),
+                project_key_env="NEONA_OPENAI_API_KEY",
+            )
+        st.session_state[history_key] = (dialogue + [("assistant", answer)])[-12:]
+        st.rerun()
+    except requests.RequestException:
+        st.error("Не удалось распознать запись или загрузить пожелания. Попробуйте новое задание.")
+    except (RuntimeError, ValueError) as exc:
+        st.warning(str(exc))
 
 
 def transcribe_instruction(audio_bytes, mime):

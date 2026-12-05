@@ -95,20 +95,48 @@ def test_voice_wishes_are_saved_without_accessing_send_transport():
     from types import SimpleNamespace
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_string("""
-from neona_first_message_editor import render_wishes
-render_wishes(1, lambda bytes, mime: 'Писать коротко.')
+from neona_first_message_editor import render_owner_chat
+render_owner_chat(1, None, None)
 """)
     audio = SimpleNamespace(getvalue=lambda: b"synthetic audio", type="audio/wav")
     with patch.object(editor, "read_wishes", return_value="Доброжелательный тон."), patch.object(
         editor, "save_wishes", return_value=[{}]
     ) as save, patch.object(editor, "claim") as claim, patch.object(
         editor.st, "audio_input", return_value=audio
-    ), patch.object(editor, "send_reviewed") as send:
+    ), patch.object(editor, "send_reviewed") as send, patch.object(
+        editor, "transcribe_instruction", return_value="Писать коротко."
+    ) as transcribe:
         app.run()
         assert not save.called
+        assert app.button[0].label == "Отправить задание Неоне"
+        app.checkbox[0].check()
         app.button[0].click().run()
+        transcribe.assert_called_once_with(b"synthetic audio", "audio/wav")
         claim.assert_called_once()
         save.assert_called_once_with(1, "Доброжелательный тон.\nПисать коротко.")
+        send.assert_not_called()
+        assert not app.exception
+
+
+def test_chat_answers_written_task_with_wishes_without_overwriting_them():
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string("""
+from neona_first_message_editor import render_owner_chat
+def reply(system, context, *, project_key_env):
+    assert project_key_env == "NEONA_OPENAI_API_KEY"
+    assert "Доброжелательный тон." in context
+    assert "Подготовь план." in context
+    return "План готов."
+render_owner_chat(1, reply, lambda *args: None)
+""")
+    with patch.object(editor, "read_wishes", return_value="Доброжелательный тон."), patch.object(
+        editor, "save_wishes"
+    ) as save, patch.object(editor, "send_reviewed") as send:
+        app.run()
+        app.text_area[0].set_value("Подготовь план.")
+        app.button[0].click().run()
+        assert app.chat_message[1].markdown[0].value == "План готов."
+        save.assert_not_called()
         send.assert_not_called()
         assert not app.exception
 
