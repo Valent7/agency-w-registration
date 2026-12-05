@@ -1361,6 +1361,32 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             "На этапе теста Неона только предлагает текст, ничего сама не отправляет."
         )
 
+    if pilot_owner and st.button(
+        "Найти 5 Stories", key=f"telegram_stories_run_{owner_id}",
+        type="primary", use_container_width=True,
+    ):
+        from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
+        from neonia_pilot_daily import _find_telegram_wait
+
+        with st.spinner("Неония ищет актуальные Stories, Неона готовит комментарии…"):
+            try:
+                search_and_prepare_replies(owner_id)
+            except FloodWaitError:
+                try:
+                    _find_telegram_wait(owner_id, datetime.now(UTC))
+                except RuntimeError as exc:
+                    st.warning(str(exc))
+                else:
+                    st.warning("Telegram временно приостановил чтение Stories.")
+            except StoryPreparationUnavailable as exc:
+                st.warning(str(exc))
+            except Exception:
+                st.warning("Поиск или подготовка прерваны. Ранее сохранённые комментарии доступны ниже.")
+            try:
+                result = load_story_reply_topics(owner_id)
+            except Exception:
+                st.warning("Не удалось обновить выдачу. Откройте раздел ещё раз.")
+
     if not pilot_owner:
         cols = st.columns([2.2, 1])
         with cols[0]:
@@ -1420,6 +1446,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             if expires and expires > now and str(draft.get("reply") or "").strip():
                 ready.append(item)
         recommendations = ready
+        st.caption(f"Готовые комментарии · {len(recommendations)}/5")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
             return

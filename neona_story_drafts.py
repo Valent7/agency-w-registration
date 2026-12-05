@@ -147,16 +147,22 @@ def _generate(content, text_key):
             "reply": str(value.get("reply") or "").strip()[:700]}
 
 
-def prepare_selected_replies(owner_id):
+class StoryPreparationUnavailable(RuntimeError):
+    """The owner can see why preparation was blocked before a paid call."""
+
+
+def prepare_selected_replies(owner_id, *, report_block=False):
     """Call from the approved execution path, never on a page rerun."""
     from telegram_stories_ui import _api_credentials, _load_session
 
     if os.getenv("NEONA_STORY_PREPARE_APPROVED_OWNER", "").strip() != str(owner_id):
+        if report_block:
+            raise StoryPreparationUnavailable("Подготовка комментариев для этого кабинета ещё не подключена.")
         return 0
     text_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     audio_key = os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip()
     if not text_key or not audio_key or text_key == audio_key:
-        raise RuntimeError("Выделенные ключи Неоны для текста и аудио не подтверждены.")
+        raise StoryPreparationUnavailable("Выделенные ключи Неоны для текста и аудио не подтверждены.")
     now = datetime.now(timezone.utc)
     _find_telegram_wait(owner_id, now)
     selected = (load_story_reply_topics(owner_id) or {}).get("recommendations", [])[:5]
@@ -172,6 +178,8 @@ def prepare_selected_replies(owner_id):
         if decision == "already_reserved":
             continue
         if decision != "reserved":
+            if report_block:
+                raise StoryPreparationUnavailable("Не удалось зарезервировать расход в действующем лимите Неоны.")
             break
         try:
             evidence = asyncio.run(asyncio.wait_for(
@@ -186,14 +194,22 @@ def prepare_selected_replies(owner_id):
             draft = _generate(evidence, text_key)
             if evidence["partial_audio"]:
                 draft["description"] += " Звук доступен не полностью."
-            count += bool(draft["reply"])
         if not storage._sb_post(TASK_TABLE, {
             "id": operation, "owner_telegram_id": owner_id, "task_kind": DRAFT_TASK,
             "assignment": "Подготовленный ответ Неоны", "status": "Выполнено",
             "result": {"encrypted_draft": storage._encrypt_json(draft)},
         }, prefer="resolution=ignore-duplicates,return=representation"):
             raise RuntimeError("Запись результата анализа не подтверждена.")
+        count += bool(draft["reply"])
     return count
+
+
+def search_and_prepare_replies(owner_id):
+    """Run the Director's manual search, then prepare its persisted selection."""
+    from neonia_pilot_daily import search_story_reply_topics
+
+    search_story_reply_topics(owner_id)
+    return prepare_selected_replies(owner_id, report_block=True)
 
 
 def run_daily_stories(owner_id):

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import neona_story_delivery as delivery
 import neona_story_drafts as drafts
+import neonia_pilot_daily as pilot
 import telegram_stories_ui as ui
 from telethon.tl.types import InputPeerUser, InputReplyToStory, UpdateShortSentMessage
 
@@ -80,6 +81,61 @@ class StoryDeliveryTest(unittest.TestCase):
                 self.assertEqual(drafts.prepare_selected_replies(1), 0)
             content.assert_not_called()
             generate.assert_not_called()
+
+    def test_manual_radar_displays_persisted_draft_after_next_story_fails(self):
+        from streamlit.testing.v1 import AppTest
+
+        owner = pilot.PILOT_OWNER
+        first = dict(self.story, caption="Сегодня открыла первый клуб для предпринимателей",
+                     story_url="https://t.me/story_author/s/87")
+        second = dict(first, telegram_id=457, username="second_author",
+                      story_url="https://t.me/second_author/s/87")
+        rows = {}
+
+        def read(_table, params):
+            matching = list(rows.values())
+            if params.get("task_kind", "").startswith("eq."):
+                matching = [row for row in matching if row["task_kind"] == params["task_kind"][3:]]
+            return matching
+
+        def write(_table, row, **kwargs):
+            rows[row["id"]] = row
+            return [row]
+
+        app = AppTest.from_string(
+            "from telegram_stories_ui import render_telegram_stories_radar\n"
+            f"render_telegram_stories_radar({owner})"
+        )
+        with patch.dict(drafts.os.environ, {
+            "NEONA_STORY_PREPARE_APPROVED_OWNER": str(owner), "NEONA_OPENAI_API_KEY": "text",
+            "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
+        }), patch.object(pilot.telegram, "_sb_get", side_effect=read), \
+             patch.object(pilot.telegram, "_sb_post", side_effect=write), \
+             patch.object(pilot.telegram, "_workspace_state", return_value=({"story_rotation_history": []}, 1)), \
+             patch.object(ui, "_persisted_story_cooldown_authors", return_value=set()), \
+             patch.object(ui, "fetch_telegram_story_feed", AsyncMock(return_value={
+                 "stories": [first, second], "available_people": 2, "skipped_repeats": 0, "checked": 2,
+             })) as search, patch.object(ui, "_load_session", return_value=""), \
+             patch.object(ui, "_api_credentials", return_value=(1, "token")), \
+             patch.object(drafts, "_reserve", return_value="reserved"), \
+             patch.object(drafts, "_public_content", AsyncMock(return_value={"partial_audio": False})), \
+             patch.object(drafts, "_generate", side_effect=[
+                 {"description": "Открытие клуба", "reply": "Поздравляю с открытием клуба!"},
+                 TimeoutError(),
+             ]), patch.object(drafts.storage, "_encrypt_json", side_effect=lambda value: value), \
+             patch.object(drafts.storage, "_decrypt_json", side_effect=lambda value: value), \
+             patch.object(delivery, "send_story_reply", AsyncMock()) as send:
+            app.run()
+            self.assertEqual([button.label for button in app.button], ["Найти 5 Stories"])
+            app.button[0].click().run()
+            self.assertFalse(app.exception)
+            search.assert_awaited_once()
+            self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
+            self.assertEqual([button.label for button in app.button],
+                             ["Найти 5 Stories", "Отправить комментарий"])
+            app.run()
+            self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
+            send.assert_not_awaited()
 
     def test_paid_draft_requires_reservation_and_reads_only_selected_story_once(self):
         token = drafts._draft_id(1, self.story)

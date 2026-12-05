@@ -87,7 +87,9 @@ def search_story_reply_topics(owner_id):
         "task_kind": "neonia_story_manual_search", "status": "В работе",
     }, prefer="resolution=ignore-duplicates,return=representation")
     if not inserted:
-        raise RuntimeError("Контрольный поиск Stories сегодня уже запускался.")
+        if prior:
+            return prior
+        raise RuntimeError("Поиск Stories уже запущен или ранее прерван.")
     authors = _persisted_story_cooldown_authors(owner_id)
     state, _ = telegram._workspace_state(owner_id)
     if not state:
