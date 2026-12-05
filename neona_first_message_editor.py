@@ -92,7 +92,7 @@ def save_wishes(owner_id, text):
 
 def render_owner_chat(owner_id, ask_openai, knowledge_for_owner):
     st.markdown("### 💬 Чат с Неоной")
-    st.caption("Напишите или надиктуйте задание. Общие пожелания можно сохранить прямо в чате.")
+    st.caption("Поставьте галочку перед отправкой, если хотите, чтобы Неона постоянно учитывала эти требования.")
     history_key = f"neona_owner_secretary_{owner_id}"
     history = st.session_state.get(history_key, [])
     for role, text in history:
@@ -102,7 +102,7 @@ def render_owner_chat(owner_id, ask_openai, knowledge_for_owner):
     with st.form(f"{history_key}_form", clear_on_submit=True, enter_to_submit=False):
         written = st.text_area("Задание Неоне", max_chars=4000)
         audio = st.audio_input("Микрофон для задания Неоне")
-        remember = st.checkbox("Сохранить как общие пожелания к первым сообщениям")
+        remember = st.checkbox("Запомнить мои пожелания для всех будущих первых сообщений")
         submitted = st.form_submit_button("Отправить задание Неоне")
     if not submitted:
         return
@@ -123,7 +123,7 @@ def render_owner_chat(owner_id, ask_openai, knowledge_for_owner):
                 raise ValueError("Общие пожелания занимают более 3000 символов. Сократите новое пожелание.")
             if combined != previous and not save_wishes(owner_id, combined):
                 raise RuntimeError("Хранилище не подтвердило запись пожеланий.")
-            answer = "Пожелания сохранены. Учту их при подготовке следующих первых сообщений."
+            answer = "Ваши пожелания сохранены. Неона будет учитывать их при подготовке следующих сообщений"
         else:
             try:
                 marketing_knowledge = knowledge_for_owner(owner_id, "neona")
