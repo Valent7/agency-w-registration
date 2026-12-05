@@ -9082,86 +9082,22 @@ if telegram_login_valid or remembered_data:
                         "🎯 Стагирит: " + daily_message
                     )
 
-            # Число "сегодня" обязано совпадать с реально показанной
-            # сегодняшней пятёркой Стагирита. Исторические карточки сюда не входят.
-            if (
-                isinstance(daily_stagirite_candidates, dict)
-                and daily_stagirite_candidates.get("active")
-            ):
-                exact_today_ids = []
-                for value in (
-                    daily_stagirite_candidates.get("candidate_ids", [])
-                    or []
-                ):
-                    try:
-                        cid = int(value)
-                    except (TypeError, ValueError):
-                        continue
-                    if cid not in exact_today_ids:
-                        exact_today_ids.append(cid)
+            from neonia_daily_source import queue_summary
 
-                progress_key = f"neonia_source_progress_{telegram_id}"
-                exact_progress = st.session_state.get(
-                    progress_key,
-                    {},
-                )
-                if isinstance(exact_progress, dict):
-                    exact_progress = dict(exact_progress)
-                    exact_progress["today"] = min(
-                        5,
-                        len(exact_today_ids),
-                    )
-                    exact_progress["today_candidate_ids"] = (
-                        exact_today_ids[:5]
-                    )
-                    st.session_state[progress_key] = exact_progress
-                    persist_workspace_if_changed(
-                        telegram_id,
-                        force=True,
-                    )
-
-            # ------------------------------------------------------
-            # Неония: видимый отчёт последовательной очереди.
-            # Показанный кандидат уже считается отработанным, поэтому
-            # "Отработано" включает сегодняшнюю пятёрку.
-            # ------------------------------------------------------
-            neonia_progress = st.session_state.get(
-                f"neonia_source_progress_{telegram_id}",
-                {},
+            queue = queue_summary(
+                st.session_state.get(f"neonia_source_progress_{telegram_id}", {}),
+                st.session_state.get(f"neonia_daily_source_mode_{telegram_id}", "contacts"),
+                st.session_state.get(f"neonia_selected_source_chat_{telegram_id}"),
+                daily_stagirite_candidates,
+                st.session_state.get(f"neonia_telegram_contacts_{telegram_id}", []),
+                st.session_state.get(f"neonia_processed_candidates_{telegram_id}", []),
             )
-            if not isinstance(neonia_progress, dict):
-                neonia_progress = {}
-
-            if neonia_progress:
-                progress_total = int(
-                    neonia_progress.get("total") or 0
-                )
-                progress_processed = int(
-                    neonia_progress.get("processed") or 0
-                )
-                progress_remaining = int(
-                    neonia_progress.get("remaining") or 0
-                )
-                progress_today = int(
-                    neonia_progress.get("today") or 0
-                )
-                progress_source = str(
-                    neonia_progress.get("source_name")
-                    or "Telegram"
-                ).strip()
-
-                with st.container(border=True):
-                    st.markdown("### 📊 Очередь Неонии")
-                    st.caption(f"Текущий источник: {progress_source}")
-                    q1, q2, q3, q4 = st.columns(4)
-                    q1.metric("Всего", progress_total)
-                    q2.metric("Отработано", progress_processed)
-                    q3.metric("Осталось", progress_remaining)
-                    q4.metric("Сегодня", progress_today)
-                    st.caption(
-                        "Показан один раз = отработан в первом проходе. "
-                        "Повторно в ежедневную пятёрку человек не возвращается."
-                    )
+            with st.container(border=True):
+                st.markdown("### 📊 Очередь Неонии")
+                st.caption(f"Текущий источник: {queue['source']}")
+                columns = st.columns(4)
+                for column, (label, value) in zip(columns, queue["metrics"]):
+                    column.metric(label, value)
 
             candidates_key = (
                 f"neonia_candidates_{telegram_id}"
@@ -9918,48 +9854,21 @@ if telegram_login_valid or remembered_data:
                                     )
                                     or 0
                                 )
-                                remaining_chat = max(
-                                    0,
-                                    total_chat
-                                    - shown_chat
-                                    - duplicate_chat
-                                    - technical_chat,
+                                from neonia_daily_source import queue_summary
+
+                                queue = queue_summary(
+                                    progress, "chats", int(selected_chat_id),
+                                    ensure_weekly_candidates_for_neona(telegram_id)
+                                    if current_mode == "chats" and
+                                    str(st.session_state.get(selected_chat_key)) == str(selected_chat_id)
+                                    else {},
+                                    chat_title=selected_chat.get("title"),
                                 )
-
-                                today_chat = 0
-                                try:
-                                    progress_chat_id = int(
-                                        progress.get("current_chat_id")
-                                    )
-                                except (TypeError, ValueError):
-                                    progress_chat_id = None
-                                if (
-                                    str(progress.get("source_type") or "")
-                                    == "telegram_chat"
-                                    and progress_chat_id
-                                    == int(selected_chat_id)
-                                ):
-                                    today_chat = int(
-                                        progress.get("today") or 0
-                                    )
-
                                 m1, m2, m3, m4 = st.columns(4)
-                                m1.metric(
-                                    "Всего в чате",
-                                    total_chat,
-                                )
-                                m2.metric(
-                                    "Отработано",
-                                    shown_chat,
-                                )
-                                m3.metric(
-                                    "Осталось",
-                                    remaining_chat,
-                                )
-                                m4.metric(
-                                    "Сегодня",
-                                    today_chat,
-                                )
+                                m1.metric("Всего в чате", total_chat)
+                                m2.metric("Отработано (история)", shown_chat)
+                                m3.metric(*queue["metrics"][0])
+                                m4.metric("Сегодня", queue["metrics"][-1][1])
                                 if duplicate_chat or technical_chat:
                                     st.caption(
                                         f"Пропущено повторов: {duplicate_chat} · "
@@ -9967,57 +9876,16 @@ if telegram_login_valid or remembered_data:
                                     )
 
                                 activate_chat = st.button(
-                                    "✅ Каждое утро брать 5 из этого чата",
+                                    "✅ Выбрать этот чат для ежедневной пятёрки",
                                     type="primary",
                                     key=(
                                         "neonia_activate_daily_chat_"
                                         f"{telegram_id}_{selected_chat_id}"
                                     ),
                                 )
+                                st.caption("Кнопка сохраняет источник. Расписание здесь не включается.")
                                 if activate_chat:
-                                    st.session_state[
-                                        selected_chat_key
-                                    ] = int(selected_chat_id)
-                                    st.session_state[
-                                        source_mode_key
-                                    ] = "chats"
-
-                                    progress = st.session_state.get(
-                                        progress_key,
-                                        {},
-                                    )
-                                    if not isinstance(progress, dict):
-                                        progress = {}
-                                    progress[
-                                        "preferred_source_mode"
-                                    ] = "chats"
-                                    progress[
-                                        "preferred_chat_id"
-                                    ] = int(selected_chat_id)
-                                    progress[
-                                        "preferred_chat_title"
-                                    ] = str(
-                                        selected_chat.get("title")
-                                        or "Без названия"
-                                    )
-                                    progress["source_type"] = "telegram_chat"
-                                    progress["source_name"] = (
-                                        "Telegram-чат: " + str(selected_chat.get("title") or "Без названия")
-                                    )
-                                    progress["source_mode"] = "chats"
-                                    progress["current_chat_id"] = int(selected_chat_id)
-                                    progress["today"] = 0
-                                    progress.pop("error", None)
-                                    st.session_state[
-                                        progress_key
-                                    ] = progress
                                     try:
-                                        if not persist_workspace_if_changed(
-                                            telegram_id, force=True
-                                        ):
-                                            raise RuntimeError(
-                                                "Постоянное сохранение недоступно."
-                                            )
                                         persist_neonia_source_preference(
                                             telegram_id, "chats",
                                             selected_chat_id=int(selected_chat_id),

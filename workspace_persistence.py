@@ -1,5 +1,6 @@
 import os
 import hashlib
+from copy import deepcopy
 import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -632,35 +633,56 @@ def _decrypt_state(encrypted_state):
         return {}
 
 
-def _save_to_supabase(telegram_id, state):
-    response = requests.post(
-        (
-            f"{_require_runtime_secret("SUPABASE_URL")}"
-            "/rest/v1/agency_workspace_states"
-            "?on_conflict=telegram_id"
-        ),
-        headers={
-            "apikey": _require_runtime_secret("SUPABASE_SECRET_KEY"),
-            "Authorization": (
-                "Bearer "
-                f"{_require_runtime_secret("SUPABASE_SECRET_KEY")}"
-            ),
-            "Content-Type": "application/json",
-            "Prefer": (
-                "resolution=merge-duplicates,"
-                "return=minimal"
-            ),
-        },
-        json={
-            "telegram_id": int(telegram_id),
-            "encrypted_state": _encrypt_state(state),
-            "updated_at": datetime.now(
-                ZoneInfo("UTC")
-            ).isoformat(),
-        },
-        timeout=30,
-    )
-    response.raise_for_status()
+QUEUE_FIELDS = (
+    "daily_source_mode", "selected_source_chat", "source_progress",
+    "chat_offsets", "selection_offset", "candidates", "processed_candidates",
+)
+
+
+def _merge_search_queue(state, baseline, durable):
+    merged = dict(state)
+    for field in QUEUE_FIELDS:
+        local, initial, remote = state[field], baseline.get(field), durable[field]
+        if local == initial:
+            merged[field] = remote
+        elif remote != initial and remote != local:
+            raise RuntimeError("Очередь уже обновлена в другой вкладке. Обновите кабинет перед поиском.")
+    return merged
+
+
+def _save_to_supabase(telegram_id, state, baseline):
+    url = f"{_require_runtime_secret('SUPABASE_URL')}/rest/v1/agency_workspace_states"
+    key = _require_runtime_secret("SUPABASE_SECRET_KEY")
+    headers = {"apikey": key, "Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    filters = {"telegram_id": f"eq.{int(telegram_id)}"}
+    for _ in range(3):
+        read = requests.get(url, headers=headers,
+                            params={**filters, "select": "encrypted_state,updated_at", "limit": 1}, timeout=30)
+        read.raise_for_status()
+        rows = read.json()
+        merged = state
+        if rows:
+            remote = _decrypt_state(rows[0]["encrypted_state"])
+            if not remote or not rows[0].get("updated_at"):
+                raise RuntimeError("Не удалось проверить сохранённую очередь Неонии.")
+            merged = _merge_search_queue(state, baseline, _normalize_workspace_state(remote))
+        payload = {"encrypted_state": _encrypt_state(merged),
+                   "updated_at": datetime.now(ZoneInfo("UTC")).isoformat()}
+        if rows:
+            saved = requests.patch(
+                url, headers={**headers, "Prefer": "return=representation"},
+                params={**filters, "updated_at": f"eq.{rows[0]['updated_at']}", "select": "telegram_id"},
+                json=payload, timeout=30,
+            )
+        else:
+            saved = requests.post(
+                url, headers={**headers, "Prefer": "resolution=ignore-duplicates,return=representation"},
+                json={"telegram_id": int(telegram_id), **payload}, timeout=30,
+            )
+        saved.raise_for_status()
+        if saved.json():
+            return merged
+    raise RuntimeError("Очередь изменилась во время сохранения. Обновите кабинет.")
 
 
 def _load_from_supabase(telegram_id):
@@ -750,55 +772,67 @@ def persist_neonia_source_preference(telegram_id, mode, selected_chat_id=None,
                     "Выбранная Telegram-группа отсутствует среди сохранённых. "
                     "Обновите список групп."
                 )
-        state["daily_source_mode"] = mode
-        state["selected_source_chat"] = chat_id if mode == "chats" else None
-        progress = state.get("source_progress")
-        progress = dict(progress) if isinstance(progress, dict) else {}
-        progress["preferred_source_mode"] = mode
-        progress["source_mode"] = mode
-        progress["preferred_chat_id"] = chat_id if mode == "chats" else None
-        progress["preferred_chat_title"] = (
-            str(selected_chat_title or "")[:160] if mode == "chats" else ""
+        same_source = (
+            str(state.get("daily_source_mode") or "contacts") == mode
+            and (mode != "chats" or str(state.get("selected_source_chat")) == str(chat_id))
         )
-        progress["source_type"] = (
-            "telegram_chat" if mode == "chats" else "telegram_contacts"
-        )
-        progress["source_name"] = (
-            "Telegram-чат: " + str(selected_chat_title or "")[:160]
-            if mode == "chats" else "Личные контакты Telegram"
-        )
-        progress["updated_at"] = datetime.now(
-            ZoneInfo("Europe/Berlin")).isoformat()
-        state["source_progress"] = progress
-        old_timestamp = str(old.get("updated_at") or "")
-        if not old_timestamp:
-            raise RuntimeError("У сохранённых данных нет версии updated_at.")
-        result = requests.patch(
-            url, headers={**headers, "Prefer": "return=representation"},
-            params={"telegram_id": f"eq.{owner_id}",
-                    "updated_at": f"eq.{old_timestamp}",
-                    "select": "telegram_id"},
-            json={
-                "encrypted_state": _encrypt_state(state),
-                "updated_at": datetime.now(ZoneInfo("UTC")).isoformat(),
-            },
-            timeout=30,
-        )
-        result.raise_for_status()
-        if not result.json():
-            continue
-        # Confirm an actual round-trip through Supabase.
-        verified = _load_from_supabase(owner_id)
-        if (str(verified.get("daily_source_mode") or "") != mode
-            or (mode == "chats" and
-                str(verified.get("selected_source_chat") or "") != str(chat_id))):
-            continue
+        if not same_source:
+            state["daily_source_mode"] = mode
+            state["selected_source_chat"] = chat_id if mode == "chats" else None
+            progress = state.get("source_progress")
+            progress = dict(progress) if isinstance(progress, dict) else {}
+            progress["preferred_source_mode"] = mode
+            progress["source_mode"] = mode
+            progress["preferred_chat_id"] = chat_id if mode == "chats" else None
+            progress["preferred_chat_title"] = (
+                str(selected_chat_title or "")[:160] if mode == "chats" else ""
+            )
+            progress["source_type"] = (
+                "telegram_chat" if mode == "chats" else "telegram_contacts"
+            )
+            progress["source_name"] = (
+                "Telegram-чат: " + str(selected_chat_title or "")[:160]
+                if mode == "chats" else "Личные контакты Telegram"
+            )
+            progress["updated_at"] = datetime.now(
+                ZoneInfo("Europe/Berlin")).isoformat()
+            state["source_progress"] = progress
+            old_timestamp = str(old.get("updated_at") or "")
+            if not old_timestamp:
+                raise RuntimeError("У сохранённых данных нет версии updated_at.")
+            result = requests.patch(
+                url, headers={**headers, "Prefer": "return=representation"},
+                params={"telegram_id": f"eq.{owner_id}",
+                        "updated_at": f"eq.{old_timestamp}",
+                        "select": "telegram_id"},
+                json={
+                    "encrypted_state": _encrypt_state(state),
+                    "updated_at": datetime.now(ZoneInfo("UTC")).isoformat(),
+                },
+                timeout=30,
+            )
+            result.raise_for_status()
+            if not result.json():
+                continue
+            # Confirm an actual round-trip through Supabase.
+            verified = _load_from_supabase(owner_id)
+            if (str(verified.get("daily_source_mode") or "") != mode
+                or (mode == "chats" and
+                    str(verified.get("selected_source_chat") or "") != str(chat_id))):
+                continue
+            state = verified
+        progress = state.get("source_progress") or {}
         keys = get_workspace_state_keys(owner_id)
         st.session_state[keys["daily_source_mode"]] = mode
         st.session_state[keys["selected_source_chat"]] = (
             chat_id if mode == "chats" else None
         )
         st.session_state[keys["source_progress"]] = progress
+        baseline_key = f"agency_workspace_queue_baseline_{owner_id}"
+        baseline = st.session_state.get(baseline_key, {})
+        st.session_state[baseline_key] = {**baseline, **deepcopy({
+            "daily_source_mode": mode, "selected_source_chat": chat_id, "source_progress": progress,
+        })}
         st.session_state[f"agency_workspace_digest_{owner_id}"] = (
             _state_digest(collect_workspace_state(owner_id))
         )
@@ -905,6 +939,9 @@ def hydrate_workspace_state_once(telegram_id):
         st.session_state[digest_key] = (
             _state_digest(current_state)
         )
+        st.session_state[f"agency_workspace_queue_baseline_{telegram_id}"] = deepcopy(
+            {field: current_state[field] for field in QUEUE_FIELDS}
+        )
         st.session_state[ready_flag] = True
         st.session_state.pop(
             f"agency_workspace_load_error_{telegram_id}",
@@ -944,8 +981,14 @@ def persist_workspace_if_changed(
     ):
         return False
 
-    _save_to_supabase(telegram_id, state)
-    st.session_state[digest_key] = digest
+    baseline_key = f"agency_workspace_queue_baseline_{telegram_id}"
+    baseline = st.session_state.get(baseline_key, {})
+    saved = _save_to_supabase(telegram_id, state, baseline)
+    keys = get_workspace_state_keys(telegram_id)
+    for field in QUEUE_FIELDS:
+        st.session_state[keys[field]] = saved[field]
+    st.session_state[baseline_key] = deepcopy({field: saved[field] for field in QUEUE_FIELDS})
+    st.session_state[digest_key] = _state_digest(saved)
     st.session_state[
         f"agency_workspace_last_saved_{telegram_id}"
     ] = datetime.now(

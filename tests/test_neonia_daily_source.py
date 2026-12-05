@@ -377,3 +377,35 @@ class DailyWorkerTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+def test_chat_queue_uses_durable_daily_count_and_visible_member_list():
+    from neonia_daily_source import queue_summary
+
+    queue = queue_summary({
+        "total": 1589, "today": 0, "source_name": "Личные контакты Telegram",
+        "preferred_chat_title": "Golden Connect",
+        "public_message_checkpoints": {"1866473691": {"member_offset": 22, "members_exhausted": True}},
+    }, "chats", 1866473691, {"active": True, "candidate_ids": [1, 2, 3, 4, 5]})
+    assert queue["source"] == "Telegram-чат: Golden Connect"
+    assert queue["metrics"][0][1] == 22
+    assert queue["metrics"][-1] == ("Сегодня", 5)
+
+
+def test_stale_workspace_write_preserves_current_search_queue():
+    import pytest
+    from workspace_persistence import QUEUE_FIELDS, _merge_search_queue
+
+    baseline = dict.fromkeys(QUEUE_FIELDS)
+    baseline["source_progress"] = {"public_message_checkpoints": {"1": {"oldest": 200}}}
+    local = {**baseline, "other_workspace_data": "edited"}
+    durable = {
+        **baseline, "daily_source_mode": "chats", "selected_source_chat": 1,
+        "source_progress": {"public_message_checkpoints": {"1": {"oldest": 140}, "2": {"oldest": 90}}},
+        "candidates": [{"telegram_id": 1}],
+    }
+    merged = _merge_search_queue(local, baseline, durable)
+    assert all(merged[key] == durable[key] for key in QUEUE_FIELDS)
+    assert merged["other_workspace_data"] == "edited"
+    with pytest.raises(RuntimeError, match="другой вкладке"):
+        _merge_search_queue({**local, "source_progress": {}}, baseline, durable)
