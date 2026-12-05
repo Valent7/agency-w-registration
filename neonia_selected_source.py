@@ -1,9 +1,11 @@
 """Bounded public reading from exactly the Telegram source chosen by the owner."""
 import asyncio
+from contextlib import contextmanager
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 import re
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from telethon import TelegramClient
 from telethon.errors import ChatAdminRequiredError, FloodWaitError, RPCError
@@ -361,3 +363,77 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
         "checked_detail": len(messages), "candidate_ids": [card["telegram_id"] for card in cards],
         "message": summary, "search_diagnostic": diagnostic,
     }
+
+
+def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids=()):
+    """Use the same persisted snapshot for the browser and the morning worker."""
+    from marketing_audience_chat import approved_neonia_project_portrait
+    from stagirite_center import get_all_shown_candidate_ids_for_stagirite
+    from telegram_stories_ui import _load_session
+
+    state, _ = storage._workspace_state(owner_id)
+    chat = selected_chat_details(state)
+    if not chat:
+        raise RuntimeError("Выбранный Telegram-источник недоступен.")
+    chat_id = str(chat["chat_id"])
+    initial_progress = (state.get("source_progress") or {}).get("public_message_checkpoints") or {}
+    excluded = set(exclude_ids) | set(get_all_shown_candidate_ids_for_stagirite(owner_id))
+    excluded |= storage._sent_ids(state) | storage._blocked_ids(state)
+    staged = [
+        int(card["telegram_id"]) for card in state.get("candidates") or []
+        if card.get("selected_source_search_saved") and str(card.get("source_chat_id")) == chat_id
+        and int(card["telegram_id"]) not in excluded
+    ][:min(desired_count, 5)]
+    if staged:
+        reason = "Восстановлены сохранённые результаты предыдущего прохода."
+        return {"ok": True, "source_mode": "chats", "source_chat_id": int(chat_id),
+                "source_signature": source_signature("chats", int(chat_id)), "candidate_ids": staged,
+                "message": reason, "search_diagnostic": {"stop": reason, "restored": len(staged)}}
+    cards, checkpoints, report = find_candidates(
+        owner_id, state, approved_neonia_project_portrait(owner_id), _load_session(owner_id),
+        min(desired_count, 5), excluded,
+    )
+    cards = [{**card, "selected_source_search_saved": True} for card in cards]
+    for _ in range(3):
+        live, version = storage._workspace_state(owner_id)
+        current_chat = selected_chat_details(live)
+        if not current_chat or str(current_chat["chat_id"]) != chat_id or not version:
+            raise RuntimeError("Источник изменился во время поиска. Обновите кабинет.")
+        progress = dict(live.get("source_progress") or {})
+        current = dict(progress.get("public_message_checkpoints") or {})
+        if current.get(chat_id) != initial_progress.get(chat_id):
+            raise RuntimeError("Курсор уже обновлён другим поиском. Обновите кабинет.")
+        current[chat_id] = checkpoints[chat_id]
+        progress["public_message_checkpoints"] = current
+        live["source_progress"] = progress
+        live["candidates"] = storage._merge_candidate_results(live.get("candidates") or [], cards)
+        saved = storage._sb_patch("agency_workspace_states", {
+            "telegram_id": f"eq.{int(owner_id)}", "updated_at": f"eq.{version}",
+        }, {"encrypted_state": storage._encrypt_json(live),
+            "updated_at": datetime.now(timezone.utc).isoformat()})
+        if saved:
+            return report
+    raise RuntimeError("Хранилище не подтвердило позицию поиска.")
+
+
+@contextmanager
+def selected_search_lock(owner_id, *, scope="partners"):
+    """Serialize a Director pass through validation, reading and presentation."""
+    lock_id = str(uuid5(NAMESPACE_URL, f"agency-w:neonia-selected-search:{owner_id}:{scope}"))
+    token = str(uuid4())
+    filters = {"id": f"eq.{lock_id}", "owner_telegram_id": f"eq.{owner_id}",
+               "task_kind": "eq.neonia_selected_search_lock"}
+    active = {"status": "В работе", "result": {"token": token}}
+    first = storage._sb_post(TASK_TABLE, {
+        "id": lock_id, "owner_telegram_id": owner_id, "task_kind": "neonia_selected_search_lock",
+        "assignment": "Неония · выполнение поиска выбранного источника", **active,
+    }, prefer="resolution=ignore-duplicates,return=representation")
+    if not first and not storage._sb_patch(TASK_TABLE, {**filters, "status": "eq.Выполнено"}, active):
+        raise RuntimeError("Поиск выбранного источника уже выполняется или требует проверки после прерывания.")
+    try:
+        yield
+    finally:
+        if not storage._sb_patch(TASK_TABLE, {
+            **filters, "status": "eq.В работе", "result->>token": f"eq.{token}",
+        }, {"status": "Выполнено"}):
+            raise RuntimeError("Снятие блокировки поиска не подтверждено.")

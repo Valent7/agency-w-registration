@@ -5481,9 +5481,36 @@ def get_all_shown_candidate_ids_for_stagirite(owner_id: int) -> list[int]:
 
 
 def ensure_weekly_candidates_for_neona(
+    owner_id: int, prepare_candidates_fn=None, force_prepare: bool = False, *, morning=False,
+) -> dict[str, Any]:
+    from neonia_delegation_policy import PILOT_OWNER
+
+    if int(owner_id) != PILOT_OWNER or not force_prepare:
+        return _ensure_weekly_candidates_for_neona(owner_id, prepare_candidates_fn, force_prepare)
+    from neonia_selected_source import prepare_saved_chat, selected_search_lock
+    import telegram_scout_worker as storage
+
+    preference = owner_source(storage._workspace_state(owner_id)[0])
+    if preference[0] != "chats":
+        if morning:
+            return {"ok": False, "message": "Для утреннего пилота требуется выбранное Telegram-сообщество."}
+        return _ensure_weekly_candidates_for_neona(owner_id, prepare_candidates_fn, force_prepare)
+
+    try:
+        with selected_search_lock(owner_id):
+            return _ensure_weekly_candidates_for_neona(
+                owner_id, prepare_saved_chat if morning else prepare_candidates_fn, True,
+                saved_preference=preference,
+            )
+    except RuntimeError as exc:
+        return {"ok": False, "message": str(exc)}
+
+
+def _ensure_weekly_candidates_for_neona(
     owner_id: int,
     prepare_candidates_fn=None,
     force_prepare: bool = False,
+    *, saved_preference=None,
 ) -> dict[str, Any]:
     """
     Ежедневная рабочая пятёрка Стагирита → Неона.
@@ -5556,7 +5583,7 @@ def ensure_weekly_candidates_for_neona(
     # Уже найденные 1–5 человек сразу доступны для работы. Тяжёлый добор
     # запускается только по явному force_prepare=True (позже его вынесем
     # в фоновый worker и уберём ручную кнопку).
-    owner_pref, owner_chat_id = owner_source({
+    owner_pref, owner_chat_id = saved_preference or owner_source({
         "daily_source_mode": st.session_state.get(
             f"neonia_daily_source_mode_{owner_id}", "contacts"),
         "selected_source_chat": st.session_state.get(
@@ -5686,6 +5713,10 @@ def ensure_weekly_candidates_for_neona(
     excluded_for_today.update(candidate_ids)
 
     missing_count = max(0, daily_target - len(candidate_ids))
+    if not missing_count:
+        return {"ok": True, "active": True, "complete": True, "candidate_ids": candidate_ids,
+                "approved_ids": approved_ids, "daily_target": daily_target,
+                "message": "Рабочая пятёрка уже сохранена."}
 
     try:
         prepared = prepare_candidates_fn(
@@ -5785,14 +5816,17 @@ def ensure_weekly_candidates_for_neona(
 
     task_id = str(task.get("id") or "")
     if task_id:
-        _update_task(
-            owner_id,
-            task_id,
-            {
-                "status": "В работе",
-                "result": result,
-            },
-        )
+        changes = {"status": "В работе", "result": result}
+        if saved_preference is not None:
+            import telegram_scout_worker as storage
+            timestamp = task.get("updated_at")
+            if not timestamp or not storage._sb_patch("agency_stagirite_tasks", {
+                "id": f"eq.{task_id}", "owner_telegram_id": f"eq.{owner_id}",
+                "updated_at": f"eq.{timestamp}",
+            }, {**changes, "updated_at": now_iso}):
+                raise RuntimeError("Выдача обновилась во время поиска. Найденные карточки сохранены для следующего прохода.")
+        else:
+            _update_task(owner_id, task_id, changes)
 
     if len(merged_candidate_ids) >= daily_target:
         message = (

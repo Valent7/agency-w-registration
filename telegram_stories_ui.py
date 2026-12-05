@@ -1445,13 +1445,14 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     recommendations = list(result.get("recommendations") or [])
     if pilot_owner:
         from neona_story_delivery import send_story_reply
-        from neona_story_drafts import working_story_replies
+        from neona_story_drafts import present_story_selection
         try:
-            recommendations = working_story_replies(owner_id, recommendations)
+            recommendations = present_story_selection(owner_id, recommendations)
         except Exception as exc:
             st.error(f"Не удалось загрузить комментарии. Тип ошибки: {type(exc).__name__}.")
             return
-        st.caption(f"Готовые комментарии · {len(recommendations)}/5")
+        ready_count = sum(bool(item["draft"].get("reply")) for item in recommendations)
+        st.caption(f"Готовые комментарии · {ready_count}/5")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
             return
@@ -1504,6 +1505,9 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 st.caption("У автора нет публичного username — откройте его Story в ленте Telegram.")
 
             if pilot_owner:
+                if not draft.get("reply"):
+                    st.caption("Комментарий пока не подготовлен.")
+                    continue
                 with st.form(f"{reply_key}_send"):
                     reply = st.text_area("Комментарий Неоны", value=draft["reply"],
                         key=reply_key, height=110, max_chars=3000)

@@ -159,6 +159,18 @@ def working_story_replies(owner_id, items):
     return list(ready.values())[:5]
 
 
+def present_story_selection(owner_id, items):
+    """Show up to five active, unsent authors, including Stories without drafts."""
+    available, prepared = _story_set(owner_id, items)
+    selected = {}
+    for item in available:
+        author = item["telegram_id"]
+        draft = prepared_reply_for(owner_id, item, prepared)
+        if author not in selected or (draft.get("reply") and not selected[author]["draft"].get("reply")):
+            selected[author] = {**item, "draft": draft}
+    return sorted(selected.values(), key=lambda item: not bool(item["draft"].get("reply")))[:5]
+
+
 class StoryPreparationUnavailable(RuntimeError):
     """The owner can see why preparation was blocked before a paid call."""
 
@@ -246,24 +258,43 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
     return count
 
 
-def search_and_prepare_replies(owner_id):
-    """Run the Director's manual search, then prepare its persisted selection."""
+def _scan_next_stories(owner_id, items, cursor):
     from neonia_pilot_daily import search_story_reply_topics
 
-    prior = load_story_reply_topics(owner_id) or {}
-    items = prior.get("recommendations", [])
-    prepare_selected_replies(owner_id, report_block=True, items=items)
-    if len(working_story_replies(owner_id, items)) >= 5:
-        return "Готовы пять актуальных комментариев."
     excluded = {f"{i['telegram_id']}:{i['story_id']}" for i in items}
-    cursor = prior.get("next_state")
     try:
         batch = search_story_reply_topics(owner_id, cursor=cursor, excluded=excluded)
     except RPCError as exc:
         if not cursor or exc.message not in {"STATE_INVALID", "STORIES_NEED_RELOAD"}:
             raise
         batch = search_story_reply_topics(owner_id, excluded=excluded)
+    return batch
+
+
+def search_and_prepare_replies(owner_id):
+    from neonia_selected_source import selected_search_lock
+
+    with selected_search_lock(owner_id, scope="stories"):
+        return _search_and_prepare_replies(owner_id)
+
+
+def _search_and_prepare_replies(owner_id):
+    """Run the Director's manual search, then prepare its persisted selection."""
+    prior = load_story_reply_topics(owner_id) or {}
+    items = prior.get("recommendations", [])
+    blocked = None
+    try:
+        prepare_selected_replies(owner_id, report_block=True, items=items)
+    except StoryPreparationUnavailable as exc:
+        blocked = exc
+    if len(working_story_replies(owner_id, items)) >= 5:
+        return "Готовы пять актуальных комментариев."
+    if blocked and len(present_story_selection(owner_id, items)) >= 5:
+        raise blocked
+    batch = _scan_next_stories(owner_id, items, prior.get("next_state"))
     items = [*items, *batch["recommendations"]]
+    if blocked:
+        raise blocked
     if batch["recommendations"]:
         prepare_selected_replies(owner_id, report_block=True, items=items)
     if len(working_story_replies(owner_id, items)) >= 5:
@@ -276,15 +307,41 @@ def search_and_prepare_replies(owner_id):
 
 
 def run_daily_stories(owner_id):
-    """Daily entrypoint for the approved owner; the same path also serves the manual radar."""
-    from neonia_pilot_daily import search_story_reply_topics
+    """Run one bounded radar pass and report the stored selection."""
+    from neonia_delegation_policy import PILOT_OWNER
+    from neonia_pilot_daily import TelegramSearchPaused
+    from telegram_stories_ui import TelegramStoriesError
 
-    if not load_story_reply_topics(owner_id):
-        search_story_reply_topics(owner_id)
-    return prepare_selected_replies(owner_id)
+    if owner_id != PILOT_OWNER:
+        return {"found": 0, "ready": 0, "reason": "Ежедневный запуск разрешён только кабинету Директора."}
+
+    try:
+        from neonia_selected_source import selected_search_lock
+
+        with selected_search_lock(owner_id, scope="stories"):
+            saved = load_story_reply_topics(owner_id) or {}
+            items = saved.get("recommendations", [])
+            if len(present_story_selection(owner_id, items)) >= 5:
+                reason = "Пять актуальных Stories уже сохранены."
+            else:
+                batch = _scan_next_stories(owner_id, items, saved.get("next_state"))
+                reason = ("Поиск продолжится с сохранённой позиции ленты."
+                          if batch["next_state"] else "Доступная порция ленты проверена.")
+
+    except (TelegramSearchPaused, TelegramStoriesError, RuntimeError) as exc:
+        reason = str(exc)
+    except FloodWaitError as exc:
+        reason = f"Telegram приостановил поиск на {exc.seconds} сек."
+    except (requests.RequestException, TimeoutError, RPCError) as exc:
+        reason = f"Поиск прерван технической ошибкой ({type(exc).__name__})."
+
+    saved = load_story_reply_topics(owner_id) or {}
+    visible = present_story_selection(owner_id, saved.get("recommendations", []))
+    return {"found": len(visible), "ready": sum(bool(item["draft"].get("reply")) for item in visible),
+            "reason": reason, "can_continue": bool(saved.get("next_state"))}
 
 
 if __name__ == "__main__":
     from neonia_delegation_policy import PILOT_OWNER
 
-    print(f"Prepared Stories replies: {run_daily_stories(PILOT_OWNER)}")
+    print(f"Daily Stories: {run_daily_stories(PILOT_OWNER)}")

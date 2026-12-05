@@ -5560,6 +5560,26 @@ def prepare_candidates_for_stagirite(
     selected_key = f"neonia_selected_candidates_{owner_id}"
     candidates_key = f"neonia_candidates_{owner_id}"
 
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner_id) == PILOT_OWNER:
+        from neonia_daily_source import owner_source
+        from neonia_selected_source import prepare_saved_chat
+        from telegram_scout_worker import _workspace_state
+        from copy import deepcopy
+
+        durable, _ = _workspace_state(owner_id)
+        if owner_source(durable)[0] == "chats":
+            report = prepare_saved_chat(owner_id, desired_count=desired_count, exclude_ids=exclude_ids or ())
+            stored, _ = _workspace_state(owner_id)
+            st.session_state[candidates_key] = stored["candidates"]
+            st.session_state[progress_key] = stored["source_progress"]
+            baseline_key = f"agency_workspace_queue_baseline_{owner_id}"
+            baseline = st.session_state.get(baseline_key, {})
+            st.session_state[baseline_key] = {**baseline, **deepcopy({
+                "candidates": stored["candidates"], "source_progress": stored["source_progress"],
+            })}
+            return report
+
     if st.session_state.get(daily_source_key) == "chats":
         from marketing_audience_chat import approved_neonia_project_portrait
         from neonia_selected_source import find_candidates, selected_chat_details

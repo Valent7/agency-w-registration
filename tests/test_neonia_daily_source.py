@@ -409,3 +409,86 @@ def test_stale_workspace_write_preserves_current_search_queue():
     assert merged["other_workspace_data"] == "edited"
     with pytest.raises(RuntimeError, match="другой вкладке"):
         _merge_search_queue({**local, "source_progress": {}}, baseline, durable)
+
+
+def test_morning_window_is_berlin_and_runs_only_after_fifth_december():
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+    import neonia_pilot_daily as pilot
+
+    with patch("agency_access_control.is_agency_access_revoked", return_value=False), \
+         patch.object(pilot, "_channel", return_value={"status": "completed"}) as once:
+        assert pilot.run_director_morning(datetime(2026, 12, 5, 5, tzinfo=timezone.utc))["status"] == "outside_morning_window"
+        assert pilot.run_director_morning(datetime(2026, 12, 6, 4, tzinfo=timezone.utc))["status"] == "outside_morning_window"
+        assert pilot.run_director_morning(datetime(2026, 12, 6, 5, tzinfo=timezone.utc))["status"] == "completed"
+        assert once.call_count == 1
+        assert once.call_args.args[0] == "director_morning"
+
+
+def test_selected_source_lock_blocks_second_executor_until_release():
+    from unittest.mock import patch
+    import pytest
+    import neonia_selected_source as selected
+
+    with patch.object(selected.storage, "_sb_post", side_effect=[[{}], []]), \
+         patch.object(selected.storage, "_sb_patch", side_effect=[[], [{}]]) as patch_row:
+        with selected.selected_search_lock(1):
+            with pytest.raises(RuntimeError, match="уже выполняется"):
+                with selected.selected_search_lock(1):
+                    raise AssertionError("parallel executor entered")
+        assert "result->>token" in patch_row.call_args.args[1]
+
+
+def test_free_morning_keeps_stories_when_partner_search_fails():
+    from unittest.mock import patch
+    import neonia_pilot_daily as pilot
+
+    with patch("neona_story_drafts.run_daily_stories", return_value={"found": 3, "ready": 0}), \
+         patch("stagirite_center.ensure_weekly_candidates_for_neona", side_effect=TimeoutError), \
+         patch.object(pilot.telegram, "_workspace_state", side_effect=AssertionError("paid draft stage")):
+        report = pilot._director_morning_results()
+        assert report["partners"]["ok"] is False
+        assert report["stories"]["found"] == 3
+        assert report["status"] == "partial"
+
+
+def test_morning_journal_reuses_saved_run_and_open_tab_preserves_its_cursor():
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+
+    import neonia_pilot_daily as pilot
+    from workspace_persistence import QUEUE_FIELDS, _merge_search_queue
+
+    rows = {}
+    before = dict.fromkeys(QUEUE_FIELDS)
+    before["source_progress"] = {"public_message_checkpoints": {"1": {"oldest": 200}}}
+    after = {**before, "source_progress": {"public_message_checkpoints": {"1": {"oldest": 140}}}}
+
+    def insert(_table, row, **_kwargs):
+        if row["id"] in rows:
+            return []
+        rows[row["id"]] = dict(row)
+        return [row]
+
+    def read(_table, filters):
+        return [rows[filters["id"][3:]]]
+
+    def save(_table, filters, changes):
+        row = rows[filters["id"][3:]]
+        row.update(changes)
+        return [row]
+
+    def cycle():
+        assert _merge_search_queue(before, before, after)["source_progress"] == after["source_progress"]
+        return {"status": "partial", "partners": {"candidate_ids": [1, 2]}, "stories": {"found": 5, "ready": 0}}
+
+    with patch("agency_access_control.is_agency_access_revoked", return_value=False), \
+         patch.object(pilot.telegram, "_sb_post", side_effect=insert), \
+         patch.object(pilot.telegram, "_sb_get", side_effect=read), \
+         patch.object(pilot.telegram, "_sb_patch", side_effect=save), \
+         patch.object(pilot, "_director_morning_results", side_effect=cycle) as work:
+        time = datetime(2026, 12, 6, 5, tzinfo=timezone.utc)
+        first = pilot.run_director_morning(time)
+        repeat = pilot.run_director_morning(time)
+        work.assert_called_once()
+        assert repeat == {**first, "reused": True}

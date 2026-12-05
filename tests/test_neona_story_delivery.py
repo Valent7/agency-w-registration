@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 import unittest
@@ -120,7 +121,8 @@ class StoryDeliveryTest(unittest.TestCase):
             "from telegram_stories_ui import render_telegram_stories_radar\n"
             f"render_telegram_stories_radar({owner})"
         )
-        with patch.dict(drafts.os.environ, {
+        with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+             patch.dict(drafts.os.environ, {
             "NEONA_STORY_PREPARE_APPROVED_OWNER": str(owner), "NEONA_OPENAI_API_KEY": "text",
             "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
         }), patch.object(pilot.telegram, "_sb_get", side_effect=read), \
@@ -160,7 +162,8 @@ class StoryDeliveryTest(unittest.TestCase):
         receipt_id = delivery._filters(owner, sent)["id"][3:]
         prepared = {old_id: {"reply": "Отправлено"}, new_id: {"reply": "Готово"}}
 
-        with patch.object(drafts, "load_story_reply_topics", return_value={
+        with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+             patch.object(drafts, "load_story_reply_topics", return_value={
             "recommendations": [sent], "next_state": "next-page",
         }), patch.object(pilot, "search_story_reply_topics", return_value={
             "recommendations": [new], "next_state": None,
@@ -200,3 +203,49 @@ class StoryDeliveryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_budget_block_still_saves_and_presents_stories_without_send_controls():
+    from streamlit.testing.v1 import AppTest
+
+    owner = pilot.PILOT_OWNER
+    now = datetime.now(timezone.utc)
+    story = {"telegram_id": 456, "story_id": 87, "username": "story_author",
+             "name": "Проверка Stories", "caption": "Доступное содержание",
+             "expire_date": (now + timedelta(hours=1)).isoformat()}
+    app = AppTest.from_string(
+        "from telegram_stories_ui import render_telegram_stories_radar\n"
+        f"render_telegram_stories_radar({owner})"
+    )
+    with patch.object(pilot, "load_story_reply_topics", return_value={"recommendations": [story]}), \
+         patch.object(drafts, "_story_set", return_value=([story], {})):
+        app.run()
+        assert [button.label for button in app.button] == ["Найти 5 Stories"]
+        assert any("Комментарий пока не подготовлен" in item.value for item in app.caption)
+
+    with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+         patch.object(drafts, "load_story_reply_topics", return_value={}), \
+         patch.object(drafts, "prepare_selected_replies",
+                      side_effect=drafts.StoryPreparationUnavailable("Достигнут лимит")) as prepare, \
+         patch.object(drafts, "_story_set", return_value=([], {})), \
+         patch.object(pilot, "search_story_reply_topics", return_value={
+             "recommendations": [story], "next_state": None,
+         }) as search:
+        with unittest.TestCase().assertRaisesRegex(drafts.StoryPreparationUnavailable, "Достигнут лимит"):
+            drafts.search_and_prepare_replies(owner)
+        search.assert_called_once_with(owner, cursor=None, excluded=set())
+        prepare.assert_called_once()
+
+
+def test_free_daily_stories_never_calls_preparation_or_reservation():
+    owner = pilot.PILOT_OWNER
+    story = {"telegram_id": 456, "story_id": 87, "draft": {}}
+    with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+         patch.object(drafts, "load_story_reply_topics", side_effect=[{}, {"recommendations": [story]}]), \
+         patch.object(drafts, "present_story_selection", side_effect=[[], [story]]), \
+         patch.object(drafts, "_scan_next_stories", return_value={"next_state": "next"}) as scan, \
+         patch.object(drafts, "prepare_selected_replies", side_effect=AssertionError("paid preparation")), \
+         patch.object(drafts, "_reserve", side_effect=AssertionError("reservation")):
+        result = drafts.run_daily_stories(owner)
+        assert (result["found"], result["ready"]) == (1, 0)
+        scan.assert_called_once_with(owner, [], None)

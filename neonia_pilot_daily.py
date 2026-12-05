@@ -1,6 +1,7 @@
 """One scheduled, model-free Neonia cycle confined to the v85 pilot."""
 from datetime import datetime, timedelta, timezone
 import argparse
+import json
 import asyncio
 import os
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -303,10 +304,52 @@ def _channel(name, action, day):
     return {**context, "status": "storage_error", "error": "run_result_unconfirmed"}
 
 
+def run_director_morning(now=None):
+    """Use the existing durable, once-per-day run journal for Director work."""
+    local = (now or datetime.now(timezone.utc)).astimezone(BERLIN)
+    if local.hour != 6 or local.date().isoformat() < "2026-12-06":
+        return {"status": "outside_morning_window"}
+    from agency_access_control import is_agency_access_revoked
+    if is_agency_access_revoked(PILOT_OWNER):
+        return {"status": "director_access_revoked"}
+    return _channel("director_morning", _director_morning_results, local.date())
+
+
+def _director_morning_results():
+    from neona_story_drafts import run_daily_stories
+    from stagirite_center import ensure_weekly_candidates_for_neona
+
+    try:
+        partners = ensure_weekly_candidates_for_neona(PILOT_OWNER, force_prepare=True, morning=True)
+    except Exception as exc:
+        partners = {"ok": False, "message": f"Поиск партнёров прерван ({type(exc).__name__})."}
+    try:
+        stories = run_daily_stories(PILOT_OWNER)
+    except Exception as exc:
+        stories = {"reason": f"Радар Stories прерван ({type(exc).__name__})."}
+    return {
+        "status": "completed" if partners.get("complete") and stories.get("found") == 5 else "partial",
+        "partners": partners, "stories": stories,
+    }
+
+
+def run_director_free_check():
+    """Verify today's saved routes without taking the next morning slot."""
+    from agency_access_control import is_agency_access_revoked
+    if is_agency_access_revoked(PILOT_OWNER):
+        return {"status": "director_access_revoked"}
+    return _channel("director_free_check", _director_morning_results, datetime.now(BERLIN).date())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--channel", choices=("all", *CHANNELS), default="all")
-    report = run_once(parser.parse_args().channel)
+    parser.add_argument("--director-free-check", action="store_true")
+    args = parser.parse_args()
+    if args.director_free_check:
+        print(json.dumps(run_director_free_check(), ensure_ascii=False), flush=True)
+        raise SystemExit(0)
+    report = run_once(args.channel)
     log_report = {
         name: {**{key: value for key, value in result.items() if key not in {"manual_review", "source_offsets"}},
                "manual_review_count": len(result.get("manual_review") or [])}
