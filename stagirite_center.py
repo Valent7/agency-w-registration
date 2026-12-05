@@ -5581,6 +5581,10 @@ def ensure_weekly_candidates_for_neona(
         and str(today_info.get("source_signature") or "") == "contacts"
     )
     usable_today_source = sequential_source or safe_contact_fallback
+    last_search = today_info.get("last_selected_search")
+    if not isinstance(last_search, dict) or last_search.get("source_signature") != source_signature(owner_pref, owner_chat_id):
+        last_search = {}
+
 
     # A normal personal queue must never masquerade as people from the selected
     # group. The one exception is an explicitly labelled SAFE fallback created
@@ -5598,7 +5602,7 @@ def ensure_weekly_candidates_for_neona(
             "candidate_ids": [], "approved_ids": [],
             "daily_target": daily_target,
             "complete": False,
-            "message": (
+            "message": last_search.get("message") or (
                 "Источник: выбранная Telegram-группа. Новая пятёрка "
                 "подготавливается фоновым поиском. Старые личные контакты "
                 "не подставляются. Если Telegram ограничит список участников, "
@@ -5640,7 +5644,7 @@ def ensure_weekly_candidates_for_neona(
             "complete": complete,
             "source": today_source,
             "fallback_from_group": safe_contact_fallback,
-            "message": fallback_message,
+            "message": " ".join(filter(None, (fallback_message, last_search.get("message")))),
         }
 
     if not callable(prepare_candidates_fn):
@@ -5765,6 +5769,15 @@ def ensure_weekly_candidates_for_neona(
     if len(merged_candidate_ids) >= daily_target:
         today_info["completed_at"] = now_iso
 
+    if owner_pref == "chats" and isinstance(prepared.get("search_diagnostic"), dict):
+        last_search = {
+            "source_signature": prepared["source_signature"], "at": now_iso,
+            "message": str(prepared.get("message") or ""),
+            **prepared["search_diagnostic"],
+        }
+        attempts = today_info.get("selected_search_log") or []
+        today_info["last_selected_search"] = last_search
+        today_info["selected_search_log"] = [*attempts[-19:], last_search]
     daily_batches[today_key] = today_info
     goal["daily_batches"] = daily_batches
     goal["last_daily_prepare_date"] = today_key

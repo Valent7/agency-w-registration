@@ -6681,6 +6681,14 @@ def generate_neona_first_message(
         "selected_magnet": choose_neona_magnet(contact),
     }
 
+    if contact.get("source_type") == "telegram_chat":
+        safe_contact["verified_public_activity"] = str(contact.get("public_info") or "")[:500]
+        safe_contact["approved_audience_segment"] = str(contact.get("audience_segment") or "")[:100]
+        safe_contact["public_evidence_urls"] = [
+            url for url in (contact.get("business_evidence") or [])
+            if isinstance(url, str) and url.startswith("https://t.me/")
+        ][:3]
+
     request = (
         "ПАСПОРТ ЦА И ПРОЕКТА:\n"
         f"{passport_analysis}\n\n"
@@ -11154,12 +11162,17 @@ if telegram_login_valid or remembered_data:
                                     "Это может занять несколько минут, но только по "
                                     "вашему явному запуску."
                                 ):
-                                    ensure_weekly_candidates_for_neona(
+                                    topup = ensure_weekly_candidates_for_neona(
                                         telegram_id,
                                         prepare_candidates_fn=prepare_candidates_for_stagirite,
                                         force_prepare=True,
                                     )
+                                if topup.get("message"):
+                                    st.session_state[f"neonia_topup_feedback_{telegram_id}"] = topup["message"]
                                 st.rerun()
+                        topup_feedback = st.session_state.pop(f"neonia_topup_feedback_{telegram_id}", "")
+                        if topup_feedback:
+                            st.info(topup_feedback)
 
                         st.caption(
                             "Выберите любого из уже найденных людей — Неона "

@@ -6,9 +6,11 @@ import json
 import re
 
 from telethon import TelegramClient
-from telethon.errors import FloodWaitError
+from telethon.errors import ChatAdminRequiredError, FloodWaitError, RPCError
 from telethon.sessions import StringSession
-from telethon.tl.types import User
+from telethon.tl.functions.channels import GetParticipantsRequest
+from telethon.tl.functions.users import GetFullUserRequest
+from telethon.tl.types import ChannelParticipantsRecent, User
 
 import telegram_scout_worker as storage
 from neonia_daily_source import selected_chat_details, source_signature
@@ -28,11 +30,11 @@ def _normalized(value):
 # Expressions describe the same observable activity in Russian. A concept
 # can participate in matching only if the approved portrait mentions it.
 ACTIVITIES = (
-    ("Сетевой бизнес", r"сетев\w* (?:бизнес\w*|маркетинг\w*|предпринимател\w*)|сетевик\w*|mlm|млм",
-     r"партн[её]р\w* программ\w*|сетев\w* команд\w*|дистрибьютор\w*|структур\w* партн[её]р\w*",
+    ("Сетевой бизнес", r"сетев\w* (?:бизнес\w*|маркетинг\w*|предпринимател\w*)|сетевик\w*|mlm|млм|прямые продажи",
+     r"партн[её]р\w* программ\w*|сетев\w* команд\w*|дистрибьютор\w*|структур\w* партн[её]р\w*|независим\w* представитель|сетев\w* структур\w*",
      "помощь с повторяющимися вопросами новых партнёров", "Как у вас обычно проходит знакомство новых партнёров с командой?"),
     ("Владельцы бизнеса", r"владельц\w* бизнеса|владелец бизнеса|мал\w* бизнес\w*|предпринимател\w*|собственник\w*",
-     r"основател\w*|соосновател\w*|собственник\w*|владелец|запуск\w* (?:сервис\w*|бизнес\w*|компани\w*)",
+     r"основател\w*|соосновател\w*|собственник\w*|владелец|founder|co founder|запуск\w* (?:сервис\w*|бизнес\w*|компани\w*)",
      "помощь с типовыми обращениями клиентов", "Как устроена работа с первыми обращениями в вашем проекте?"),
     ("Интернет-бизнес", r"интернет бизнес\w*|онлайн бизнес\w*|интернет магазин\w*|онлайн магазин\w*|маркетплейс\w*",
      r"(?:интернет|онлайн) магазин\w*|магазин\w* на маркетплейс\w*|селлер\w*|прода[её]м через сайт",
@@ -68,12 +70,29 @@ def _approved_activities(approved):
     return tuple(activity for activity in ACTIVITIES if re.search(rf"\b(?:{activity[1]})\b", audience))
 
 
-def _attributed_activity(activities, content):
-    # A Telegram author alone does not establish that the business is theirs.
-    # Require an attributed role, owned project or description of their work.
+ROLE_LABEL = re.compile(
+    r"^(?:независим\w* )?(?:предпринимател\w*|владелец|собственник\w*|(?:со)?основател\w*"
+    r"|(?:co )?founder|куратор\w*|наставник\w*|дистрибьютор\w*|представитель|селлер\w*)\b"
+    r"|\b(?:руководитель|лидер|куратор|наставник) (?:команд\w*|структур\w*|партн[её]р\w*)\b"
+)
+OWN_OFFER = re.compile(
+    r"^(?:набор|обучение|адаптация|сопровождение) (?:новых )?(?:в команд\w*|партн[её]р\w*|новичк\w*)\b"
+)
+THIRD_PARTY = re.compile(
+    r"\b(?:цитат\w*|репост\w*|переслан\w*|чужая|чужой|по просьбе|работодатель ищет)\b"
+)
+
+
+def _attributed_activity(activities, content, *, profile=False, name="", username=""):
     for excerpt in re.split(r"[\n.!?;]+", content or ""):
         phrase = _normalized(excerpt)
-        if not phrase or UNATTRIBUTED.search(phrase) or not AUTHOR_ACTIVITY.search(phrase):
+        if not phrase or UNATTRIBUTED.search(phrase) or THIRD_PARTY.search(phrase):
+            continue
+        own_name = _normalized(name)
+        role_line = phrase.removeprefix(own_name + " ") if own_name else phrase
+        direct_contact = bool(username and re.search(rf"(?<!\w)@{re.escape(username)}\b", excerpt, re.I))
+        if not (AUTHOR_ACTIVITY.search(phrase) or ROLE_LABEL.search(role_line)
+                or (not profile and direct_contact and OWN_OFFER.search(phrase))):
             continue
         for activity in activities:
             if re.search(rf"\b(?:{activity[1]}|{activity[2]})\b", phrase):
@@ -98,11 +117,15 @@ def render_candidate_card(st, card):
                 st.text(f"{label}: {card[field]}")
         for url in card.get("business_evidence") or []:
             if isinstance(url, str) and url.startswith("https://t.me/"):
-                st.link_button("Авторская публикация", url)
+                st.link_button("Публичное подтверждение", url)
         st.text(f"Статус: {card.get('status') or 'Выдан Неонией'}")
 
 
-async def _read(session, api_id, api_hash, chat, min_id, offset_id):
+MEMBER_PAGE = 12
+MESSAGE_PAGE = 60
+
+
+async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_names, known_usernames):
     client = TelegramClient(StringSession(session), api_id, api_hash,
         flood_sleep_threshold=0, receive_updates=False, request_retries=0,
         connection_retries=0, auto_reconnect=False)
@@ -111,19 +134,79 @@ async def _read(session, api_id, api_hash, chat, min_id, offset_id):
         entity = await client.get_entity(chat["username"].lstrip("@"))
         if int(entity.id) != int(chat["chat_id"]) or not entity.username:
             raise RuntimeError("Telegram не подтвердил точный выбранный источник.")
-        return [message async for message in client.iter_messages(entity, limit=60, min_id=min_id,
-                                                                  offset_id=offset_id,
-                                                                  reverse=bool(min_id))]
+        progress = dict(checkpoint)
+        offset = int(progress.get("member_offset") or 0)
+        members, bios, note = [], {}, ""
+        if not progress.get("members_exhausted"):
+            try:
+                page = await client(GetParticipantsRequest(entity, ChannelParticipantsRecent(),
+                                                           offset, MEMBER_PAGE, 0))
+            except ChatAdminRequiredError:
+                note = "Telegram ограничил доступ к списку участников."
+            else:
+                participants = list(getattr(page, "participants", []))
+                member_ids = {getattr(item, "user_id", None) for item in participants}
+                members = [user for user in getattr(page, "users", []) if user.id in member_ids]
+                listed = len(participants)
+                progress["member_offset"] = offset + listed
+                progress["members_exhausted"] = listed < MEMBER_PAGE
+                for member in members:
+                    if not _available_person(member) or member.id in excluded:
+                        continue
+                    if _normalized(_person_name(member)) in known_names or _normalized(member.username) in known_usernames:
+                        continue
+                    try:
+                        full = await client(GetFullUserRequest(member))
+                    except RPCError as exc:
+                        if isinstance(exc, FloodWaitError):
+                            raise
+                        continue
+                    bios[member.id] = str(getattr(full.full_user, "about", "") or "")
+        newest = int(progress.get("newest") or 0)
+        oldest = int(progress.get("oldest") or 0)
+        messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, min_id=newest,
+                                                           reverse=bool(newest))]
+        if not messages and oldest and not progress.get("older_exhausted"):
+            messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, offset_id=oldest)]
+            progress["older_exhausted"] = len(messages) < MESSAGE_PAGE
+        if messages:
+            progress["newest"] = max(newest, max(message.id for message in messages))
+            progress["oldest"] = min(oldest or messages[-1].id, min(message.id for message in messages))
+        return members, bios, messages, progress, note
     finally:
         await client.disconnect()
 
 
+def _person_name(person):
+    return " ".join(filter(None, (person.first_name, person.last_name)))
+
+
+def _available_person(person):
+    return (isinstance(person, User) and person.username and _person_name(person)
+            and not (person.bot or person.deleted or person.is_self or person.scam or person.fake))
+
+
+def _build_card(person, chat, evidence, *, message=None):
+    (segment, _, _, benefit, starter), excerpt = evidence
+    date = message.date.date().isoformat() if message else datetime.now(timezone.utc).date().isoformat()
+    profile_url = f"https://t.me/{person.username}"
+    url = f"https://t.me/{chat['username'].lstrip('@')}/{message.id}" if message else profile_url
+    observation = "Авторское сообщение от" if message else "Публичное описание профиля, проверено"
+    return {
+        "telegram_id": person.id, "name": _person_name(person), "first_name": person.first_name or "",
+        "username": person.username, "source_chat_id": int(chat["chat_id"]), "source_chat_title": chat["title"],
+        "source": f"Telegram: {chat['title']}", "source_type": "telegram_chat", "profile_url": profile_url,
+        "public_info": f"{observation} {date}: «{excerpt}»", "audience_segment": segment,
+        "business_evidence": [url], "recommendation": f"Публично указан признак сегмента «{segment}».",
+        "possible_product_benefit": benefit, "conversation_starter": starter,
+        "telegram_activity_label": f"{observation} {date}", "status": "Выдан Неонией", "work_state": "available",
+    }
+
+
 def find_candidates(owner_id, state, approved, session, limit, excluded):
     chat = selected_chat_details(state)
-    if not chat:
-        raise RuntimeError("Выберите и сохраните Telegram-группу или канал.")
-    if not chat.get("username"):
-        raise RuntimeError("У выбранного сообщества нет доступной публичной ссылки.")
+    if not chat or not chat.get("username"):
+        raise RuntimeError("Выберите и сохраните публичную Telegram-группу или канал.")
     activities = _approved_activities(approved)
     if not activities:
         raise RuntimeError("В утверждённом портрете не распознаны поддерживаемые признаки для поиска в Telegram.")
@@ -132,88 +215,85 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
     key = str(chat["chat_id"])
     progress = dict((state.get("source_progress") or {}).get("public_message_checkpoints") or {})
     checkpoint = dict(progress.get(key) or {})
-    newest = int(checkpoint.get("newest") or 0)
-    oldest = int(checkpoint.get("oldest") or 0)
-    api_id, api_hash = storage._telegram_api_credentials()
-    try:
-        messages = asyncio.run(asyncio.wait_for(_read(session, api_id, api_hash, chat, newest, 0), 35))
-        if not messages and oldest and not checkpoint.get("older_exhausted"):
-            messages = asyncio.run(asyncio.wait_for(_read(session, api_id, api_hash, chat, 0, oldest), 35))
-            if not messages:
-                checkpoint["older_exhausted"] = True
-    except FloodWaitError as exc:
-        observed = datetime.now(timezone.utc)
-        storage._sb_post(TASK_TABLE, {
-            "owner_telegram_id": owner_id, "assignment": "Пауза Telegram",
-            "task_kind": "neonia_telegram_floodwait", "status": "В работе",
-            "result": {"seconds": exc.seconds, "observed_at": observed.isoformat(),
-                       "until": (observed + timedelta(seconds=exc.seconds)).isoformat()},
-        })
-        raise RuntimeError(f"Telegram приостановил поиск на {exc.seconds} сек.") from None
-    if messages:
-        checkpoint["newest"] = max(newest, max(message.id for message in messages))
-        checkpoint["oldest"] = min(oldest or messages[-1].id, min(message.id for message in messages))
-    progress[key] = checkpoint
     known_names, known_usernames = set(), set()
     for person in state.get("candidates") or []:
         if int(person.get("telegram_id") or 0) in excluded:
             known_names.add(_normalized(person.get("name")))
             known_usernames.add(_normalized(person.get("username")))
-    found = []
+    api_id, api_hash = storage._telegram_api_credentials()
+    try:
+        members, bios, messages, checkpoint, note = asyncio.run(asyncio.wait_for(
+            _read(session, api_id, api_hash, chat, checkpoint, excluded, known_names, known_usernames), 55))
+    except FloodWaitError as exc:
+        from neonia_pilot_daily import _save_telegram_wait
+        _save_telegram_wait(owner_id, exc.seconds)
+        raise RuntimeError(f"Telegram приостановил поиск на {exc.seconds} сек. Позиция сохранена с предыдущего прохода.") from None
+    progress[key] = checkpoint
+    people = {member.id: member for member in members if isinstance(member, User)}
+    publications = {}
     fingerprint_counts = Counter(
-        _normalized(message.message) for message in messages if not message.fwd_from and message.message
+        _normalized(m.message) for m in messages if not m.fwd_from and m.message
     )
-    blocked_authors = {
-        message.sender_id for message in messages
-        if not message.fwd_from and (risk_signal(message.message) or COMPETITOR.search(message.message or ""))
-    }
-    for message in sorted(messages, key=lambda message: message.date, reverse=True):
-        user = message.sender
-        if not isinstance(user, User) or not user.username or user.id in excluded or user.id in blocked_authors:
+    for message in messages:
+        if isinstance(message.sender, User):
+            people.setdefault(message.sender.id, message.sender)
+            publications.setdefault(message.sender.id, []).append(message)
+    reasons = Counter()
+    found = []
+    for person in people.values():
+        if not _available_person(person):
+            reasons["неподтверждённый или недоступный персональный профиль"] += 1
             continue
-        if user.bot or user.deleted or user.is_self or user.scam or user.fake or message.fwd_from or message.via_bot_id:
+        name, username = _person_name(person), person.username
+        if person.id in excluded or _normalized(name) in known_names or _normalized(username) in known_usernames:
+            reasons["уже в истории или повтор профиля"] += 1
             continue
-        name = " ".join(filter(None, (user.first_name, user.last_name)))
-        if not name or _normalized(name) in known_names or _normalized(user.username) in known_usernames:
+        bio = bios.get(person.id, "")
+        own = [m for m in publications.get(person.id, []) if not m.fwd_from and not m.via_bot_id and m.message]
+        public_texts = [bio, *(m.message for m in own)]
+        if any(risk_signal(text) or COMPETITOR.search(text) for text in public_texts if text):
+            reasons["прямой конкурент или признаки спама"] += 1
             continue
-        content = _normalized(message.message)
-        if fingerprint_counts[content] > 3:
-            continue
-        evidence = _attributed_activity(activities, message.message)
+        evidence, source_message = None, None
+        for message in sorted(own, key=lambda m: m.date, reverse=True):
+            if fingerprint_counts[_normalized(message.message)] > 3:
+                continue
+            evidence = _attributed_activity(activities, message.message, name=name, username=username)
+            if evidence:
+                source_message = message
+                break
         if evidence is None:
+            evidence = _attributed_activity(activities, bio, profile=True, name=name, username=username)
+        if evidence is None:
+            reasons["нет публичного подтверждения признака ЦА"] += 1
             continue
-        (segment, _, _, benefit, starter), excerpt = evidence
-        url = f"https://t.me/{chat['username'].lstrip('@')}/{message.id}"
-        date = message.date.date().isoformat()
-        found.append({
-            "telegram_id": user.id, "name": name, "first_name": user.first_name or "",
-            "username": user.username, "source_chat_id": int(key), "source_chat_title": chat["title"],
-            "source": f"Telegram: {chat['title']}", "source_type": "telegram_chat",
-            "profile_url": f"https://t.me/{user.username}",
-            "public_info": f"Авторское сообщение от {date}: «{excerpt}»",
-            "audience_segment": segment,
-            "business_evidence": [url],
-            "recommendation": f"Автор связывает себя с деятельностью из сегмента «{segment}».",
-            "possible_product_benefit": benefit,
-            "conversation_starter": starter,
-            "telegram_activity_label": f"Публичное сообщение от {date}",
-            "status": "Выдан Неонией", "work_state": "available",
-        })
-        excluded.add(user.id)
+        found.append(_build_card(person, chat, evidence, message=source_message))
         known_names.add(_normalized(name))
-        known_usernames.add(_normalized(user.username))
-        if len(found) == limit:
-            break
-    summary = f"{chat['title']}: проверено сообщений {len(messages)}, найдено {len(found)}."
-    if not messages:
-        summary += " В доступной странице нет новых материалов."
-    elif not found:
-        summary += " Среди доступных записей нет новых авторов с подтверждённым признаком ЦА."
-    if messages and not any(isinstance(message.sender, User) for message in messages):
-        summary += " В полученных записях Telegram не показал персональных авторов."
-    return found, progress, {
+        known_usernames.add(_normalized(username))
+    pending = {c["telegram_id"]: c for c in checkpoint.get("qualified_pending", [])
+               if c["telegram_id"] not in excluded
+               and any(a[0] == c["audience_segment"] for a in activities)}
+    pending.update((c["telegram_id"], c) for c in found)
+    cards = list(pending.values())[:limit]
+    checkpoint["qualified_pending"] = list(pending.values())[limit:]
+    stop = ("Дневная цель достигнута." if len(cards) >= limit else
+            "Порция доступных данных проверена. Сохранена следующая позиция участника и публикаций.")
+    if not members and not messages:
+        stop = "На доступной позиции Telegram не вернул новых участников или публикаций."
+    if note:
+        stop += " " + note
+    diagnostic = {
+        "members": len({m.id for m in members if isinstance(m, User)}),
+        "publications": len(messages), "qualified": len(found),
+        "duplicates": reasons["уже в истории или повтор профиля"], "excluded": dict(reasons),
+        "position": {k: v for k, v in checkpoint.items() if k != "qualified_pending"},
+        "stop": stop,
+    }
+    summary = (f"{chat['title']}: участников проверено {diagnostic['members']}, публикаций прочитано {len(messages)}, "
+               f"подтверждено новых соответствий {len(found)}, повторов {diagnostic['duplicates']}. {stop}")
+    return cards, progress, {
         "ok": True, "source_mode": "chats", "source_chat_id": int(key),
         "source_signature": source_signature("chats", int(key)),
-        "checked_detail": len(messages), "candidate_ids": [card["telegram_id"] for card in found],
-        "message": summary,
+        "checked_detail": len(messages), "candidate_ids": [card["telegram_id"] for card in cards],
+        "message": summary, "search_diagnostic": diagnostic,
     }
