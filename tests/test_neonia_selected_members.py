@@ -44,3 +44,63 @@ def test_role_needs_context_and_announcement_about_third_parties_is_not_attribut
     assert selected._attributed_activity(audience, "Founder.", profile=True) is None
     assert selected._attributed_activity(audience, "Церемония награждения основателей") is None
     assert selected._attributed_activity(audience, "Founder of Solidar Club.", profile=True)
+
+
+def test_saved_cursor_reads_older_and_newer_without_restarting_member_page():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    author = User(id=19, first_name="Марина", username="another_public_owner")
+    new_message = SimpleNamespace(id=220, sender=author, fwd_from=None, via_bot_id=None)
+    older_message = SimpleNamespace(id=100, sender=None)
+    client = AsyncMock()
+    client.get_entity.return_value = SimpleNamespace(id=123, username="selected_group")
+    client.return_value = SimpleNamespace(full_user=SimpleNamespace(about="Основатель студии дизайна."))
+    calls = []
+
+    async def messages(_entity, **kwargs):
+        calls.append(kwargs)
+        yield new_message if kwargs.get("min_id") else older_message
+
+    client.iter_messages = messages
+    checkpoint = {"member_offset": 22, "members_exhausted": True, "newest": 200, "oldest": 120}
+    with patch.object(selected, "TelegramClient", Mock(return_value=client)):
+        members, bios, result, after, _ = asyncio.run(
+            selected._read("", 1, "test", {"chat_id": 123, "username": "selected_group"},
+                           checkpoint, set(), set())
+        )
+    assert members == []
+    assert [item.id for item in result] == [220, 100]
+    assert calls == [{"limit": 30, "min_id": 200, "reverse": True},
+                     {"limit": 59, "offset_id": 120}]
+    assert bios[19] == "Основатель студии дизайна."
+    assert after["member_offset"] == 22
+    assert (after["newest"], after["oldest"]) == (220, 100)
+
+
+def test_same_display_name_with_different_public_identity_is_not_a_repeat():
+    member = User(id=17, first_name="Марина", username="distinct_owner")
+    chat = {"chat_id": 123, "type": "Супергруппа", "title": "Golden Connect", "username": "selected_group"}
+    state = {"daily_source_mode": "chats", "selected_source_chat": 123, "chats": [chat],
+             "candidates": [{"telegram_id": 18, "name": "Марина", "username": "previous_owner"}]}
+    probe = AsyncMock(return_value=(
+        [member], {17: "Основатель студии дизайна."}, [], {}, "",
+    ))
+    with patch.object(selected, "_read", probe), patch.object(selected, "_find_telegram_wait"), patch.object(
+        selected.storage, "_telegram_api_credentials", return_value=(1, "test")
+    ):
+        cards, _, report = selected.find_candidates(
+            1, state, {"summary": "Владельцы бизнеса"}, "offline", 5, {18},
+        )
+    assert [card["telegram_id"] for card in cards] == [17]
+    assert report["search_diagnostic"]["duplicates"] == 0
+
+
+def test_named_self_introduction_with_optional_pronoun_matches_approved_role():
+    audience = selected._approved_activities({"summary": "Обучение партнёров, лидер команды"})
+    for intro in ("Я Елена Сыслова", "Елена Сыслова"):
+        assert selected._attributed_activity(
+            audience, f"{intro}, куратор по формированию цепочки Солидар.",
+            name="Елена Сыслова",
+        )

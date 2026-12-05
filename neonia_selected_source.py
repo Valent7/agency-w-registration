@@ -87,7 +87,9 @@ def _attributed_activity(activities, content, *, profile=False, name="", usernam
         if not phrase or UNATTRIBUTED.search(phrase) or THIRD_PARTY.search(phrase):
             continue
         own_name = _normalized(name)
-        role_line = phrase.removeprefix(own_name + " ") if own_name else phrase
+        role_line = phrase.removeprefix("я ")
+        if own_name:
+            role_line = role_line.removeprefix(own_name + " ")
         direct_contact = bool(username and re.search(rf"(?<!\w)@{re.escape(username)}\b", excerpt, re.I))
         role = ROLE_LABEL.match(role_line)
         named_activity = bool(role and role_line[role.end():].strip())
@@ -125,7 +127,7 @@ MEMBER_PAGE = 12
 MESSAGE_PAGE = 60
 
 
-async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_names, known_usernames):
+async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_usernames):
     client = TelegramClient(StringSession(session), api_id, api_hash,
         flood_sleep_threshold=0, receive_updates=False, request_retries=0,
         connection_retries=0, auto_reconnect=False)
@@ -135,18 +137,15 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_nam
         if int(entity.id) != int(chat["chat_id"]) or not entity.username:
             raise RuntimeError("Telegram не подтвердил точный выбранный источник.")
         progress = dict(checkpoint)
-        recheck = not progress.get("verified_presentation_history")
-        if recheck:
-            progress.pop("members_exhausted", None)
-            progress["member_offset"] = 0
         offset = int(progress.get("member_offset") or 0)
-        members, bios, note = [], {}, ""
+        members, bios, notes = [], {}, []
         if not progress.get("members_exhausted"):
             try:
                 page = await client(GetParticipantsRequest(entity, ChannelParticipantsRecent(),
                                                            offset, MEMBER_PAGE, 0))
             except ChatAdminRequiredError:
-                note = "Telegram ограничил доступ к списку участников."
+                progress["members_exhausted"] = True
+                progress["member_stop"] = "Telegram ограничил доступ к списку участников."
             else:
                 participants = list(getattr(page, "participants", []))
                 member_ids = {getattr(item, "user_id", None) for item in participants}
@@ -154,30 +153,61 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_nam
                 listed = len(participants)
                 progress["member_offset"] = offset + listed
                 progress["members_exhausted"] = listed < MEMBER_PAGE
-                for member in members:
-                    if not _available_person(member) or member.id in excluded:
-                        continue
-                    if _normalized(_person_name(member)) in known_names or _normalized(member.username) in known_usernames:
-                        continue
-                    try:
-                        full = await client(GetFullUserRequest(member))
-                    except RPCError as exc:
-                        if isinstance(exc, FloodWaitError):
-                            raise
-                        continue
-                    bios[member.id] = str(getattr(full.full_user, "about", "") or "")
+                reported_count = getattr(page, "count", None)
+                if isinstance(reported_count, int):
+                    progress["telegram_recent_count"] = reported_count
+                if progress["members_exhausted"]:
+                    progress["member_stop"] = "Telegram вернул последнюю неполную страницу доступного списка участников."
+        if progress.get("members_exhausted"):
+            notes.append(progress.get("member_stop") or
+                         "Ранее исчерпан доступный список участников. Поиск продолжается по публикациям.")
+
         newest = int(progress.get("newest") or 0)
         oldest = int(progress.get("oldest") or 0)
-        min_id = 0 if recheck else newest
-        messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, min_id=min_id,
-                                                           reverse=bool(min_id))]
-        if not messages and oldest and not progress.get("older_exhausted"):
-            messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, offset_id=oldest)]
+        if not newest:
+            messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE)]
+            if messages:
+                progress["newest"] = max(message.id for message in messages)
+                progress["oldest"] = min(message.id for message in messages)
             progress["older_exhausted"] = len(messages) < MESSAGE_PAGE
-        if messages:
-            progress["newest"] = max(newest, max(message.id for message in messages))
-            progress["oldest"] = min(oldest or messages[-1].id, min(message.id for message in messages))
-        progress["verified_presentation_history"] = True
+        else:
+            has_older = oldest and not progress.get("older_exhausted")
+            recent_limit = MESSAGE_PAGE // 2 if has_older else MESSAGE_PAGE
+            recent = [m async for m in client.iter_messages(entity, limit=recent_limit,
+                                                           min_id=newest, reverse=True)]
+            if recent:
+                progress["newest"] = max(message.id for message in recent)
+            older = []
+            if has_older:
+                older_limit = MESSAGE_PAGE - len(recent)
+                older = [m async for m in client.iter_messages(entity, limit=older_limit, offset_id=oldest)]
+                if older:
+                    progress["oldest"] = min(message.id for message in older)
+                progress["older_exhausted"] = len(older) < older_limit
+            messages = recent + older
+
+        # Public bios are available for some authors outside the visible member list.
+        # Keep the existing per-pass upper bound on profile requests.
+        profiles = {member.id: member for member in members}
+        for message in messages:
+            if isinstance(message.sender, User) and not message.fwd_from and not message.via_bot_id:
+                profiles.setdefault(message.sender.id, message.sender)
+        profile_reads = 0
+        for person in profiles.values():
+            if not _available_person(person) or person.id in excluded or _normalized(person.username) in known_usernames:
+                continue
+            if profile_reads >= MEMBER_PAGE:
+                notes.append("Достигнут предел проверки публичных профилей за проход.")
+                break
+            profile_reads += 1
+            try:
+                full = await client(GetFullUserRequest(person))
+            except FloodWaitError:
+                raise
+            except RPCError:
+                continue
+            bios[person.id] = str(getattr(full.full_user, "about", "") or "")
+        note = " ".join(notes)
         return members, bios, messages, progress, note
     finally:
         await client.disconnect()
@@ -221,15 +251,14 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
     key = str(chat["chat_id"])
     progress = dict((state.get("source_progress") or {}).get("public_message_checkpoints") or {})
     checkpoint = dict(progress.get(key) or {})
-    known_names, known_usernames = set(), set()
+    known_usernames = set()
     for person in state.get("candidates") or []:
         if int(person.get("telegram_id") or 0) in excluded:
-            known_names.add(_normalized(person.get("name")))
             known_usernames.add(_normalized(person.get("username")))
     api_id, api_hash = storage._telegram_api_credentials()
     try:
         members, bios, messages, checkpoint, note = asyncio.run(asyncio.wait_for(
-            _read(session, api_id, api_hash, chat, checkpoint, excluded, known_names, known_usernames), 55))
+            _read(session, api_id, api_hash, chat, checkpoint, excluded, known_usernames), 55))
     except FloodWaitError as exc:
         from neonia_pilot_daily import _save_telegram_wait
         _save_telegram_wait(owner_id, exc.seconds)
@@ -251,7 +280,7 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
             reasons["неподтверждённый или недоступный персональный профиль"] += 1
             continue
         name, username = _person_name(person), person.username
-        if person.id in excluded or _normalized(name) in known_names or _normalized(username) in known_usernames:
+        if person.id in excluded or _normalized(username) in known_usernames:
             reasons["уже в истории или повтор профиля"] += 1
             continue
         bio = bios.get(person.id, "")
@@ -274,7 +303,6 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
             reasons["нет публичного подтверждения признака ЦА"] += 1
             continue
         found.append(_build_card(person, chat, evidence, message=source_message))
-        known_names.add(_normalized(name))
         known_usernames.add(_normalized(username))
     pending = {c["telegram_id"]: c for c in checkpoint.get("qualified_pending", [])
                if c["telegram_id"] not in excluded
@@ -290,7 +318,7 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
         stop += " " + note
     diagnostic = {
         "members": len({m.id for m in members if isinstance(m, User)}),
-        "publications": len(messages), "qualified": len(found),
+        "publications": len(messages), "public_profiles_read": len(bios), "qualified": len(found),
         "duplicates": reasons["уже в истории или повтор профиля"], "excluded": dict(reasons),
         "position": {k: v for k, v in checkpoint.items() if k != "qualified_pending"},
         "stop": stop,
