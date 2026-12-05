@@ -116,3 +116,35 @@ def test_public_self_introduction_can_relate_role_without_matching_display_alias
         audience, "В гостях Елена Сыслова, куратор по формированию цепочки Солидар.",
         name="Elena Syslova",
     ) is None
+
+
+def test_membership_and_original_publication_allow_introductions_without_profession():
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+
+    def person(i, **flags):
+        return User(id=i, first_name=f"Участник {i}", username=f"golden_{i}", **flags)
+
+    member, former, bot, suspect, blocked, author, forwarder = (
+        person(1), person(2), person(3, bot=True), person(4, scam=True),
+        person(5), person(6), person(7),
+    )
+    now = datetime.now(timezone.utc)
+    messages = [
+        SimpleNamespace(id=9, sender=author, fwd_from=None, via_bot_id=None, message="Спасибо!", date=now),
+        SimpleNamespace(id=10, sender=forwarder, fwd_from=True, via_bot_id=None, message="Пересылка", date=now),
+    ]
+    chat = {"chat_id": 123, "type": "Супергруппа", "title": "Golden Connect", "username": "selected_group"}
+    state = {"daily_source_mode": "chats", "selected_source_chat": 123, "chats": [chat]}
+    probe = AsyncMock(return_value=([member, former, bot, suspect, blocked], {}, messages, {}, ""))
+    with patch.object(selected, "_read", probe), patch.object(selected, "_find_telegram_wait"), patch.object(
+        selected.storage, "_telegram_api_credentials", return_value=(1, "test")
+    ):
+        cards, _, report = selected.find_candidates(
+            1, state, {"summary": "Утверждённое описание аудитории"}, "offline", 5, {2, 5},
+        )
+    assert [card["telegram_id"] for card in cards] == [1, 6]
+    assert all("Профессиональная деятельность не подтверждена" in card["public_info"] for card in cards)
+    assert all("audience_segment" not in card and "possible_product_benefit" not in card for card in cards)
+    assert report["search_diagnostic"]["qualified"] == 0
+    assert report["search_diagnostic"]["suggested"] == 2
