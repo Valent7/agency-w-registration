@@ -13,7 +13,7 @@ from telethon.tl.functions.stories import GetStoriesByIDRequest
 from telethon.tl.types import InputPeerUser, StoryItem
 
 import telegram_scout_worker as storage
-from marketing_audience_chat import marketing_project_id
+from neona_story_finance import account_story, reserve_story as _reserve
 from neonia_pilot_daily import TASK_TABLE, _find_telegram_wait, _save_telegram_wait, load_story_reply_topics
 
 DRAFT_TASK = "neona_story_prepared_reply"
@@ -47,33 +47,20 @@ def prepared_reply_for(owner_id, item, prepared):
     return prepared.get(_draft_id(owner_id, item), {})
 
 
-def _reserve(owner_id, operation_id):
-    response = requests.post(
-        f"{storage._supabase_url()}/rest/v1/rpc/marketing_reserve_spend",
-        headers=storage._headers(),
-        json={"p_owner": owner_id, "p_project": marketing_project_id(owner_id),
-              "p_agent": "neona", "p_operation": operation_id, "p_estimate": 2},
-        timeout=15,
-    )
-    response.raise_for_status()
-    return response.json()
-
-
-def _transcription(audio_path, audio_key):
+def _transcription(audio_path, audio_key, usage):
     if not audio_path.exists() or not 0 < audio_path.stat().st_size <= 500_000:
         return ""
     with audio_path.open("rb") as audio:
-        response = requests.post(
-            "https://api.openai.com/v1/audio/transcriptions",
+        data = usage.request(
+            "audio", "https://api.openai.com/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {audio_key}"},
             files={"file": (audio_path.name, audio, "audio/mpeg")},
-            data={"model": "gpt-4o-mini-transcribe"}, timeout=30,
+            data={"model": "gpt-4o-mini-transcribe", "response_format": "json"}, timeout=30,
         )
-    response.raise_for_status()
-    return str(response.json().get("text") or "").strip()[:2000]
+    return str(data.get("text") or "").strip()[:2000]
 
 
-async def _public_content(session, api, item, audio_key):
+async def _public_content(session, api, item, audio_key, usage):
     from telegram_stories_ui import _download_story_preview
 
     client = TelegramClient(
@@ -87,7 +74,7 @@ async def _public_content(session, api, item, audio_key):
         nonlocal audio_incomplete, audio_checked
         audio_checked = True
         try:
-            return _transcription(path, audio_key)
+            return _transcription(path, audio_key, usage)
         except (requests.RequestException, ValueError):
             audio_incomplete = True
             return ""
@@ -120,7 +107,7 @@ async def _public_content(session, api, item, audio_key):
         await client.disconnect()
 
 
-def _generate(content, text_key):
+def _generate(content, text_key, usage):
     from telegram_stories_ui import _extract_response_text
 
     inputs = [{"type": "input_text", "text": json.dumps({
@@ -133,11 +120,11 @@ def _generate(content, text_key):
     if not content["frames"] and content["preview"]:
         inputs.append({"type": "input_image", "detail": "low",
                        "image_url": f"data:image/jpeg;base64,{content['preview']}"})
-    response = requests.post(
-        "https://api.openai.com/v1/responses",
+    data = usage.request(
+        "text", "https://api.openai.com/v1/responses",
         headers={"Authorization": f"Bearer {text_key}"},
         json={"model": "gpt-5.4-mini", "instructions": INSTRUCTIONS,
-              "input": [{"role": "user", "content": inputs}], "max_output_tokens": 400,
+              "input": [{"role": "user", "content": inputs}], "max_output_tokens": 400, "service_tier": "default",
               "text": {"format": {
                   "type": "json_schema", "name": "story_comment", "strict": True,
                   "schema": {"type": "object", "properties": {
@@ -145,8 +132,7 @@ def _generate(content, text_key):
                   }, "required": ["description", "reply"], "additionalProperties": False},
               }}, "store": False}, timeout=45,
     )
-    response.raise_for_status()
-    value = json.loads(_extract_response_text(response.json()))
+    value = json.loads(_extract_response_text(data))
     return {"description": str(value.get("description") or "").strip()[:650],
             "reply": str(value.get("reply") or "").strip()[:700]}
 
@@ -221,41 +207,42 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
                 }.get(decision, "Хранилище не подтвердило резерв Неоны.")
                 raise StoryPreparationUnavailable(reason)
             break
-        try:
-            evidence = asyncio.run(asyncio.wait_for(
-                _public_content(_load_session(owner_id), _api_credentials(), item, audio_key), timeout=55,
-            ))
-        except FloodWaitError as exc:
-            _save_telegram_wait(owner_id, exc.seconds)
-            raise
-        if evidence is None:
-            draft = {"description": "Содержание Story недоступно.", "reply": ""}
-        else:
+        with account_story(owner_id, operation) as usage:
             try:
-                draft = _generate(evidence, text_key)
-            except requests.HTTPError as exc:
-                code = exc.response.status_code if exc.response is not None else None
-                reason = {
-                    401: "OpenAI отклонил выделенный текстовый ключ Неоны.",
-                    403: "Проект Неоны не имеет доступа к модели OpenAI.",
-                    429: "OpenAI ограничил запросы проекта Неоны. Проверьте квоту и частоту запросов.",
-                }.get(code, f"OpenAI отклонил подготовку комментария. Код HTTP {code or 'неизвестен'}.")
-                raise StoryPreparationUnavailable(reason) from exc
-            except (TimeoutError, requests.Timeout) as exc:
-                raise StoryPreparationUnavailable("OpenAI не ответил вовремя. Резерв операции сохранён.") from exc
-            if evidence["partial_audio"]:
-                draft["description"] += " Звук доступен не полностью."
-        if not storage._sb_post(TASK_TABLE, {
-            "id": operation, "owner_telegram_id": owner_id, "task_kind": DRAFT_TASK,
-            "assignment": "Подготовленный ответ Неоны", "status": "Выполнено",
-            "result": {"encrypted_draft": storage._encrypt_json(draft),
-                       "outcome": ("prepared" if draft["reply"] else
-                                   "no_comment" if evidence is not None else "content_unavailable")},
-        }, prefer="resolution=ignore-duplicates,return=representation"):
-            raise StoryPreparationUnavailable("Хранилище не подтвердило запись комментария Неоны.")
-        if draft["reply"]:
-            count += 1
-            ready_authors.add(item["telegram_id"])
+                evidence = asyncio.run(asyncio.wait_for(
+                    _public_content(_load_session(owner_id), _api_credentials(), item, audio_key, usage), timeout=55,
+                ))
+            except FloodWaitError as exc:
+                _save_telegram_wait(owner_id, exc.seconds)
+                raise
+            if evidence is None:
+                draft = {"description": "Содержание Story недоступно.", "reply": ""}
+            else:
+                try:
+                    draft = _generate(evidence, text_key, usage)
+                except requests.HTTPError as exc:
+                    code = exc.response.status_code if exc.response is not None else None
+                    reason = {
+                        401: "OpenAI отклонил выделенный текстовый ключ Неоны.",
+                        403: "Проект Неоны не имеет доступа к модели OpenAI.",
+                        429: "OpenAI ограничил запросы проекта Неоны. Проверьте квоту и частоту запросов.",
+                    }.get(code, f"OpenAI отклонил подготовку комментария. Код HTTP {code or 'неизвестен'}.")
+                    raise StoryPreparationUnavailable(reason) from exc
+                except (TimeoutError, requests.Timeout) as exc:
+                    raise StoryPreparationUnavailable("OpenAI не ответил вовремя. Резерв операции сохранён.") from exc
+                if evidence["partial_audio"]:
+                    draft["description"] += " Звук доступен не полностью."
+            if not storage._sb_post(TASK_TABLE, {
+                "id": operation, "owner_telegram_id": owner_id, "task_kind": DRAFT_TASK,
+                "assignment": "Подготовленный ответ Неоны", "status": "Выполнено",
+                "result": {"encrypted_draft": storage._encrypt_json(draft),
+                           "outcome": ("prepared" if draft["reply"] else
+                                       "no_comment" if evidence is not None else "content_unavailable")},
+            }, prefer="resolution=ignore-duplicates,return=representation"):
+                raise StoryPreparationUnavailable("Хранилище не подтвердило запись комментария Неоны.")
+            if draft["reply"]:
+                count += 1
+                ready_authors.add(item["telegram_id"])
     return count
 
 

@@ -192,8 +192,10 @@ class StoryDeliveryTest(unittest.TestCase):
             self.assertEqual(drafts.prepare_selected_replies(1), 1)
             self.assertEqual(drafts.prepare_selected_replies(1), 0)
             reserve.assert_called_once_with(1, token)
-            read.assert_awaited_once_with("", (1, "token"), self.story, "audio")
-            generate.assert_called_once_with(media, "text")
+            read.assert_awaited_once()
+            self.assertEqual(read.await_args.args[:4], ("", (1, "token"), self.story, "audio"))
+            generate.assert_called_once()
+            self.assertEqual(generate.call_args.args[:2], (media, "text"))
 
 
 if __name__ == "__main__":
