@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import argparse
 import asyncio
 import os
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from neonia_delegation_policy import PILOT_CORE_VERSION, PILOT_OWNER, require_pilot_core
@@ -30,16 +30,28 @@ def load_daily_stories(owner_id):
     return rows[0]["result"] if rows else None
 
 
+STORY_SCAN_TASK = "neonia_story_radar_scan"
+
+
 def load_story_reply_topics(owner_id):
     if owner_id != PILOT_OWNER:
         return None
-    day = datetime.now(BERLIN).date()
-    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:neonia_story_reply_topics:{day}"))
+    now = datetime.now(timezone.utc)
     rows = telegram._sb_get(TASK_TABLE, {
-        "id": f"eq.{task_id}", "owner_telegram_id": f"eq.{owner_id}",
-        "task_kind": "eq.neonia_story_reply_topics", "select": "result", "limit": 1,
+        "owner_telegram_id": f"eq.{owner_id}",
+        "task_kind": f"in.(neonia_story_reply_topics,{STORY_SCAN_TASK})",
+        "created_at": f"gte.{(now - timedelta(days=2)).isoformat()}",
+        "select": "task_kind,result", "order": "created_at.desc,id.desc",
     })
-    return rows[0]["result"] if rows else None
+    if not rows:
+        return None
+    candidates = {}
+    for row in rows:
+        for item in (row.get("result") or {}).get("recommendations", []):
+            if item.get("expire_date") and datetime.fromisoformat(item["expire_date"]) > now:
+                candidates.setdefault((item["telegram_id"], item["story_id"]), item)
+    latest = next((row["result"] for row in rows if row.get("task_kind") == STORY_SCAN_TASK), {})
+    return {**latest, "recommendations": list(candidates.values())}
 
 
 class TelegramSearchPaused(RuntimeError):
@@ -68,77 +80,40 @@ def _save_telegram_wait(owner_id, seconds):
         raise RuntimeError("Не подтверждена запись ограничения Telegram.")
 
 
-def search_story_reply_topics(owner_id):
+def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     from telethon.errors import FloodWaitError
-    from telegram_stories_ui import TelegramStoriesError, fetch_telegram_story_feed, _persisted_story_cooldown_authors
+    from telegram_stories_ui import TelegramStoriesError, fetch_telegram_story_feed
     import re
 
     if owner_id != PILOT_OWNER:
         raise TelegramStoriesError("Поиск Stories недоступен для этого кабинета.")
     now = datetime.now(timezone.utc)
-    day = now.astimezone(BERLIN).date()
     _find_telegram_wait(owner_id, now)
-    prior = load_story_reply_topics(owner_id) or {}
-    recommendations = [
-        item for item in prior.get("recommendations", [])
-        if item.get("expire_date") and datetime.fromisoformat(item["expire_date"]) > now
-    ]
-    if len(recommendations) >= 5:
-        return prior
-    claim_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:manual-story-search:{day}"))
-    inserted = telegram._sb_post(TASK_TABLE, {
-        "id": claim_id, "owner_telegram_id": owner_id, "assignment": "Ручной поиск Stories",
-        "task_kind": "neonia_story_manual_search", "status": "В работе",
-    }, prefer="resolution=ignore-duplicates,return=representation")
-    if not inserted:
-        if prior:
-            return prior
-        raise TelegramStoriesError("Поиск Stories уже запущен или ранее прерван.")
-    authors = _persisted_story_cooldown_authors(owner_id)
-    state, _ = telegram._workspace_state(owner_id)
-    if not state:
-        raise TelegramStoriesError("Не удалось проверить историю Stories.")
-    previous = telegram._sb_get(TASK_TABLE, {
-        "owner_telegram_id": f"eq.{owner_id}", "task_kind": "eq.neonia_story_reply_topics",
-        "created_at": f"gte.{(now - timedelta(days=30)).isoformat()}", "select": "result",
-    })
-    authors.update(
-        item["telegram_id"] for row in previous
-        for item in (row.get("result") or {}).get("recommendations", [])
-    )
-    keys = {f"{x['telegram_id']}:{x['story_id']}" for x in state.get("story_rotation_history", [])
-            if x.get("telegram_id") and x.get("story_id")}
     try:
         feed = asyncio.run(asyncio.wait_for(fetch_telegram_story_feed(
-            owner_id, limit=30, excluded_author_ids=authors, excluded_story_keys=keys,
-            public_captions_only=True, max_pages=3,
+            owner_id, limit=500, excluded_story_keys=set(excluded),
+            public_captions_only=True, max_pages=3, start_state=cursor,
         ), timeout=45))
     except FloodWaitError as exc:
         _save_telegram_wait(owner_id, exc.seconds)
         raise
+    recommendations = []
     for item in feed["stories"]:
         caption = re.sub(r"https?://\S+|[@#]\w+", "", item["caption"])
-        if (item["telegram_id"] in authors or not item["story_url"] or not item["expire_date"]
-                or len(re.findall(r"[^\W\d_]+", caption)) < 5):
-            continue
-        recommendations.append({**item, "reason": "В публичной подписи есть тема для личного ответа.",
-                                "reply": "", "story_index": len(recommendations) + 1})
-        authors.add(item["telegram_id"])
-        if len(recommendations) == 5:
-            break
-    result = {"day": day.isoformat(), "target": 5, "stories": recommendations,
-              "recommendations": recommendations, "checked": feed["checked"],
-              "available_people": feed["available_people"], "skipped_repeats": feed["skipped_repeats"],
-              "selection": "reply_topics"}
-    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:neonia_story_reply_topics:{day}"))
-    telegram._sb_post(TASK_TABLE, {
-        "id": task_id, "owner_telegram_id": owner_id, "assignment": "Поводы для ответа",
-        "task_kind": "neonia_story_reply_topics", "status": "Выполнено", "result": result,
-    }, prefer="resolution=merge-duplicates,return=representation")
-    saved = load_story_reply_topics(owner_id)
-    if saved != result:
-        raise TelegramStoriesError("Не удалось подтвердить сохранение подборки Stories.")
-    return saved
+        if item["story_url"] and item["expire_date"] and re.search(r"[^\W\d_]", caption):
+            recommendations.append(item)
+    result = {
+        "day": now.astimezone(BERLIN).date().isoformat(),
+        "target": 5, "recommendations": recommendations,
+        "checked": feed["checked"], "available_people": feed["available_people"],
+        "skipped_repeats": feed["skipped_repeats"], "next_state": feed.get("next_state"),
+    }
+    if not telegram._sb_post(TASK_TABLE, {
+        "id": str(uuid4()), "owner_telegram_id": owner_id, "assignment": "Чтение ленты Stories",
+        "task_kind": STORY_SCAN_TASK, "status": "Выполнено", "result": result,
+    }):
+        raise TelegramStoriesError("Не удалось сохранить найденные Stories и позицию ленты.")
+    return result
 
 
 def _dedicated_telegram_session():

@@ -487,6 +487,7 @@ async def fetch_telegram_story_feed(
     excluded_author_ids: set[int] | None = None,
     public_captions_only: bool = False,
     max_pages: int = 100,
+    start_state: str | None = None,
 ) -> dict[str, Any]:
     """Берёт следующую партию НОВЫХ активных Stories из всей Telegram-ленты."""
     session_string = _load_session(int(owner_id))
@@ -507,18 +508,20 @@ async def fetch_telegram_story_feed(
         # через state + next=True, пока has_more не исчезнет.
         pages = []
         result = await client(
-            GetAllStoriesRequest(next=False, hidden=False, state=None)
+            GetAllStoriesRequest(next=bool(start_state), hidden=False, state=start_state)
         )
         pages.append(result)
 
+        seen_states = {start_state}
         pagination_guard = 0
         while bool(getattr(result, "has_more", False)):
             pagination_guard += 1
             if pagination_guard >= max_pages:
                 break
             next_state = str(getattr(result, "state", "") or "").strip()
-            if not next_state:
+            if not next_state or next_state in seen_states:
                 break
+            seen_states.add(next_state)
             result = await client(
                 GetAllStoriesRequest(
                     next=True,
@@ -590,8 +593,15 @@ async def fetch_telegram_story_feed(
                 reverse=True,
             )
 
-            # Работаем только с самой свежей Story автора. Если именно она уже
-            # просмотрена, автора пропускаем до появления новой Story.
+            if public_captions_only:
+                active_stories = [
+                    story for story in active_stories
+                    if getattr(story, "public", False) and str(getattr(story, "caption", "") or "").strip()
+                    and _story_expire_date(story) and _story_date(story)
+                    and _story_key(uid, int(story.id)) not in excluded_story_keys
+                ]
+            if not active_stories:
+                continue
             story = active_stories[0]
             sid = int(getattr(story, "id"))
             key = _story_key(uid, sid)
@@ -661,6 +671,10 @@ async def fetch_telegram_story_feed(
             "checked": len(feed),
             "available_people": active_people,
             "skipped_repeats": skipped_repeats,
+            "next_state": (
+                result.state if getattr(result, "has_more", False)
+                and getattr(result, "state", None) not in seen_states else None
+            ),
         }
     finally:
         await client.disconnect()
@@ -1352,7 +1366,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         ):
             with st.spinner("Неония ищет актуальные Stories, Неона готовит комментарии…"):
                 try:
-                    search_and_prepare_replies(owner_id)
+                    st.info(search_and_prepare_replies(owner_id))
                 except FloodWaitError as exc:
                     try:
                         _find_telegram_wait(owner_id, datetime.now(UTC))
@@ -1430,22 +1444,13 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     stories = list(result.get("stories") or [])
     recommendations = list(result.get("recommendations") or [])
     if pilot_owner:
-        from neona_story_delivery import reply_state, send_story_reply, stored_replies
-        from neona_story_drafts import load_prepared_replies, prepared_reply_for
+        from neona_story_delivery import send_story_reply
+        from neona_story_drafts import working_story_replies
         try:
-            prepared = load_prepared_replies(owner_id, recommendations)
-            sent_replies = stored_replies(owner_id, recommendations)
-        except Exception:
-            st.error("Не удалось загрузить комментарии.")
+            recommendations = working_story_replies(owner_id, recommendations)
+        except Exception as exc:
+            st.error(f"Не удалось загрузить комментарии. Тип ошибки: {type(exc).__name__}.")
             return
-        now = datetime.now(UTC)
-        ready = []
-        for item in recommendations:
-            expires = _parse_iso_datetime(item.get("expire_date"))
-            draft = prepared_reply_for(owner_id, item, prepared)
-            if expires and expires > now and str(draft.get("reply") or "").strip():
-                ready.append(item)
-        recommendations = ready
         st.caption(f"Готовые комментарии · {len(recommendations)}/5")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
@@ -1473,7 +1478,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             f"telegram_story_reply_{owner_id}_{contact_id}_{story_id}"
         )
 
-        draft = prepared_reply_for(owner_id, item, prepared) if pilot_owner else {}
+        draft = item["draft"] if pilot_owner else {}
         with st.container(border=True):
             st.markdown(f"#### {name}")
             if username:
@@ -1499,22 +1504,6 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 st.caption("У автора нет публичного username — откройте его Story в ленте Telegram.")
 
             if pilot_owner:
-                receipt = reply_state(owner_id, item, sent_replies)
-                legacy_log = st.session_state.get(f"neona_first_message_sent_log_{owner_id}", [])
-                if not receipt and any(
-                    isinstance(event, dict) and event.get("kind") == "story_reply"
-                    and str(event.get("telegram_id")) == str(contact_id)
-                    and str(event.get("story_id")) == str(story_id)
-                    for event in (legacy_log if isinstance(legacy_log, list) else [])
-                ):
-                    st.info("Ответ уже зарегистрирован в прежней версии.")
-                    continue
-                if receipt:
-                    if receipt["status"] == "Выполнено" and receipt["result"].get("message_id"):
-                        st.success("Ответ отправлен.")
-                    else:
-                        st.info("Подтверждение отправки ожидается.")
-                    continue
                 with st.form(f"{reply_key}_send"):
                     reply = st.text_area("Комментарий Неоны", value=draft["reply"],
                         key=reply_key, height=110, max_chars=3000)

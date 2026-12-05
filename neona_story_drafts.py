@@ -7,7 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import requests
 from telethon import TelegramClient
-from telethon.errors import FloodWaitError
+from telethon.errors import FloodWaitError, RPCError
 from telethon.sessions import StringSession
 from telethon.tl.functions.stories import GetStoriesByIDRequest
 from telethon.tl.types import InputPeerUser, StoryItem
@@ -151,11 +151,33 @@ def _generate(content, text_key):
             "reply": str(value.get("reply") or "").strip()[:700]}
 
 
+def _story_set(owner_id, items):
+    from neona_story_delivery import reply_state, stored_replies
+
+    now = datetime.now(timezone.utc)
+    active = [item for item in items if item.get("expire_date")
+              and datetime.fromisoformat(item["expire_date"]) > now]
+    receipts = stored_replies(owner_id, active)
+    available = [item for item in active if not reply_state(owner_id, item, receipts)]
+    prepared = load_prepared_replies(owner_id, available)
+    return available, prepared
+
+
+def working_story_replies(owner_id, items):
+    available, prepared = _story_set(owner_id, items)
+    ready = {}
+    for item in available:
+        draft = prepared_reply_for(owner_id, item, prepared)
+        if str(draft.get("reply") or "").strip():
+            ready.setdefault(item["telegram_id"], {**item, "draft": draft})
+    return list(ready.values())[:5]
+
+
 class StoryPreparationUnavailable(RuntimeError):
     """The owner can see why preparation was blocked before a paid call."""
 
 
-def prepare_selected_replies(owner_id, *, report_block=False):
+def prepare_selected_replies(owner_id, *, report_block=False, items=None):
     """Call from the approved execution path, never on a page rerun."""
     from telegram_stories_ui import _api_credentials, _load_session
 
@@ -169,12 +191,22 @@ def prepare_selected_replies(owner_id, *, report_block=False):
         raise StoryPreparationUnavailable("Выделенные ключи Неоны для текста и аудио не подтверждены.")
     now = datetime.now(timezone.utc)
     _find_telegram_wait(owner_id, now)
-    selected = (load_story_reply_topics(owner_id) or {}).get("recommendations", [])[:5]
+    if items is None:
+        items = (load_story_reply_topics(owner_id) or {}).get("recommendations", [])[:5]
+    from neona_story_delivery import reply_state, stored_replies
+
+    receipts = stored_replies(owner_id, items)
+    selected = [item for item in items if not reply_state(owner_id, item, receipts)]
     prepared = load_prepared_replies(owner_id, selected)
+    ready_authors = {item["telegram_id"] for item in selected
+                     if str(prepared_reply_for(owner_id, item, prepared).get("reply") or "").strip()}
     count = 0
     for item in selected:
         operation = _draft_id(owner_id, item)
-        if operation in prepared or not item.get("username") or not item.get("expire_date"):
+        if len(ready_authors) >= 5:
+            break
+        if (operation in prepared or item["telegram_id"] in ready_authors
+                or not item.get("username") or not item.get("expire_date")):
             continue
         if datetime.fromisoformat(item["expire_date"]) <= datetime.now(timezone.utc):
             continue
@@ -216,10 +248,14 @@ def prepare_selected_replies(owner_id, *, report_block=False):
         if not storage._sb_post(TASK_TABLE, {
             "id": operation, "owner_telegram_id": owner_id, "task_kind": DRAFT_TASK,
             "assignment": "Подготовленный ответ Неоны", "status": "Выполнено",
-            "result": {"encrypted_draft": storage._encrypt_json(draft)},
+            "result": {"encrypted_draft": storage._encrypt_json(draft),
+                       "outcome": ("prepared" if draft["reply"] else
+                                   "no_comment" if evidence is not None else "content_unavailable")},
         }, prefer="resolution=ignore-duplicates,return=representation"):
             raise StoryPreparationUnavailable("Хранилище не подтвердило запись комментария Неоны.")
-        count += bool(draft["reply"])
+        if draft["reply"]:
+            count += 1
+            ready_authors.add(item["telegram_id"])
     return count
 
 
@@ -227,8 +263,29 @@ def search_and_prepare_replies(owner_id):
     """Run the Director's manual search, then prepare its persisted selection."""
     from neonia_pilot_daily import search_story_reply_topics
 
-    search_story_reply_topics(owner_id)
-    return prepare_selected_replies(owner_id, report_block=True)
+    prior = load_story_reply_topics(owner_id) or {}
+    items = prior.get("recommendations", [])
+    prepare_selected_replies(owner_id, report_block=True, items=items)
+    if len(working_story_replies(owner_id, items)) >= 5:
+        return "Готовы пять актуальных комментариев."
+    excluded = {f"{i['telegram_id']}:{i['story_id']}" for i in items}
+    cursor = prior.get("next_state")
+    try:
+        batch = search_story_reply_topics(owner_id, cursor=cursor, excluded=excluded)
+    except RPCError as exc:
+        if not cursor or exc.message not in {"STATE_INVALID", "STORIES_NEED_RELOAD"}:
+            raise
+        batch = search_story_reply_topics(owner_id, excluded=excluded)
+    items = [*items, *batch["recommendations"]]
+    if batch["recommendations"]:
+        prepare_selected_replies(owner_id, report_block=True, items=items)
+    if len(working_story_replies(owner_id, items)) >= 5:
+        return "Готовы пять актуальных комментариев."
+    if batch["next_state"]:
+        return "Доступны следующие страницы ленты. Повторное нажатие продолжит с сохранённой позиции."
+    if batch["recommendations"]:
+        return "Лента проверена. Для части найденных Stories не удалось подготовить комментарий из доступного содержания."
+    return "Доступная лента проверена. Других ещё не обработанных публичных Stories с подписью пока нет."
 
 
 def run_daily_stories(owner_id):

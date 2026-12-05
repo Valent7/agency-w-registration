@@ -75,6 +75,7 @@ class StoryDeliveryTest(unittest.TestCase):
             self.assertEqual(drafts.prepare_selected_replies(1), 0)
             with patch.dict(drafts.os.environ, {"NEONA_STORY_PREPARE_APPROVED_OWNER": "1"}), \
                  patch.object(drafts, "_find_telegram_wait"), \
+                 patch.object(delivery, "stored_replies", return_value={}), \
                  patch.object(drafts, "load_story_reply_topics", return_value={"recommendations": [self.story]}), \
                  patch.object(drafts, "load_prepared_replies", return_value={}), \
                  patch.object(drafts, "_reserve", return_value="no_budget"):
@@ -150,6 +151,27 @@ class StoryDeliveryTest(unittest.TestCase):
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             send.assert_not_awaited()
 
+    def test_repeat_search_resumes_cursor_and_removes_sent_work(self):
+        owner = pilot.PILOT_OWNER
+        sent = self.story
+        new = dict(sent, telegram_id=457, story_id=88)
+        old_id = drafts._draft_id(owner, sent)
+        new_id = drafts._draft_id(owner, new)
+        receipt_id = delivery._filters(owner, sent)["id"][3:]
+        prepared = {old_id: {"reply": "Отправлено"}, new_id: {"reply": "Готово"}}
+
+        with patch.object(drafts, "load_story_reply_topics", return_value={
+            "recommendations": [sent], "next_state": "next-page",
+        }), patch.object(pilot, "search_story_reply_topics", return_value={
+            "recommendations": [new], "next_state": None,
+        }) as search, patch.object(drafts, "prepare_selected_replies") as prepare, \
+             patch.object(delivery, "stored_replies", return_value={receipt_id: {"status": "Выполнено"}}), \
+             patch.object(drafts, "load_prepared_replies", return_value=prepared):
+            drafts.search_and_prepare_replies(owner)
+            search.assert_called_once_with(owner, cursor="next-page", excluded={"456:87"})
+            self.assertEqual(prepare.call_args.kwargs["items"], [sent, new])
+            self.assertEqual([x["story_id"] for x in drafts.working_story_replies(owner, [sent, new])], [88])
+
     def test_paid_draft_requires_reservation_and_reads_only_selected_story_once(self):
         token = drafts._draft_id(1, self.story)
         media = {"partial_audio": False}
@@ -158,6 +180,7 @@ class StoryDeliveryTest(unittest.TestCase):
             "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
         }), patch.object(drafts, "_find_telegram_wait"), \
              patch.object(ui, "_load_session", return_value=""), \
+             patch.object(delivery, "stored_replies", return_value={}), \
              patch.object(ui, "_api_credentials", return_value=(1, "token")), \
              patch.object(drafts, "load_story_reply_topics", return_value={"recommendations":[self.story]}), \
              patch.object(drafts, "load_prepared_replies", side_effect=[{}, {token: {"reply": "Готово"}}]), \
