@@ -1,5 +1,6 @@
 """Owner-controlled first outreach for candidates from the selected Telegram source."""
 from hashlib import sha256
+import os
 from uuid import NAMESPACE_URL, uuid5
 
 import requests
@@ -51,54 +52,200 @@ async def private_history(owner_id, contact, *, after=0):
         await client.disconnect()
 
 
-def render_editor(owner_id, contact_id, draft, save, revise, transcribe, send):
-    key = f"neona_chat_first_{owner_id}_{contact_id}_{draft.get('revision', 1)}"
-    prev = st.session_state.pop(key + "_notice", "")
-    if prev:
-        st.success(prev)
+def _record(owner_id, scope, contact_id=0):
+    record_id = str(uuid5(NAMESPACE_URL, f"agency-w:neona:{scope}:{owner_id}:{contact_id}"))
+    return {"id": f"eq.{record_id}", "owner_telegram_id": f"eq.{owner_id}",
+            "task_kind": f"eq.{scope}"}
 
-    def save_manual():
-        text = st.session_state[key].strip()
-        if text and text != draft["message"]:
-            try:
-                save(text, new_revision=False)
-            except Exception:
-                st.session_state[key + "_error"] = "Не удалось подтвердить сохранение черновика."
 
-    message = st.text_area("Первое сообщение Неоны", value=draft["message"], key=key,
-                           height=160, max_chars=3500, on_change=save_manual,
-                           disabled=bool(draft.get("sent")))
-    error = st.session_state.pop(key + "_error", "")
-    if error:
-        st.error(error)
-    if draft.get("sent"):
-        st.success("Сообщение отправлено владельцем.")
+def _get(filters):
+    rows = storage._sb_get(TASK_TABLE, {**filters, "limit": 1})
+    return rows[0]["result"] if rows else None
+
+
+def _insert(filters, title, result):
+    return storage._sb_post(TASK_TABLE, {
+        **{key: int(value[3:]) if key == "owner_telegram_id" else value[3:]
+           for key, value in filters.items()},
+        "assignment": title, "status": "В работе", "result": result,
+    }, prefer="resolution=ignore-duplicates,return=representation")
+
+
+def _digest(text):
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_wishes(owner_id):
+    row = _get(_record(owner_id, "neona_first_message_wishes"))
+    return storage._decrypt_json(row["encrypted"])["text"] if row else ""
+
+
+def save_wishes(owner_id, text):
+    filters = _record(owner_id, "neona_first_message_wishes")
+    return storage._sb_post(TASK_TABLE, {
+        "id": filters["id"][3:], "owner_telegram_id": owner_id, "task_kind": "neona_first_message_wishes",
+        "assignment": "Пожелания к первым сообщениям", "status": "Выполнено",
+        "result": {"encrypted": storage._encrypt_json({"text": text})},
+    }, prefer="resolution=merge-duplicates,return=representation")
+
+
+def render_wishes(owner_id, transcribe):
+    st.markdown("#### Мои пожелания к первым сообщениям")
+    key = f"neona_owner_wishes_{owner_id}"
+    with st.form(key, enter_to_submit=False):
+        written = st.text_area("Общие пожелания", value=read_wishes(owner_id), max_chars=3000)
+        audio = st.audio_input("Голосовые пожелания", key=key + "_audio")
+        submit = st.form_submit_button("Сохранить пожелания")
+    if not submit:
         return
-    instruction = st.text_area("Что необходимо изменить?", key=key + "_instruction", max_chars=1600)
-    audio = st.audio_input("Голосовое указание", key=key + "_audio")
-    if st.button("Изменить сообщение", key=key + "_revise", disabled=not (instruction.strip() or audio)):
-        payload = audio.getvalue() if audio else b""
-        if len(payload) > 2_500_000:
-            st.warning("Запишите более короткое голосовое указание.")
-            return
-        if not message.strip():
-            st.warning("Исходное сообщение пусто.")
-            return
+    try:
+        if audio:
+            spoken = voice_text(owner_id, 0, audio, transcribe, action="wishes_audio")
+            written = "\n".join(filter(None, (written.strip(), spoken.strip())))
+        if not save_wishes(owner_id, written.strip()):
+            raise RuntimeError("Хранилище не подтвердило запись пожеланий.")
+        st.success("Пожелания сохранены.")
+    except (RuntimeError, ValueError, requests.RequestException) as exc:
+        st.warning(str(exc) if isinstance(exc, (RuntimeError, ValueError)) else "Не удалось сохранить пожелания.")
+
+
+def transcribe_instruction(audio_bytes, mime):
+    key = os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Выделенный ключ транскрипции Неоны недоступен.")
+    response = requests.post(
+        "https://api.openai.com/v1/audio/transcriptions",
+        headers={"Authorization": f"Bearer {key}"},
+        files={"file": ("instruction.wav", audio_bytes, mime or "audio/wav")},
+        data={"model": "gpt-4o-mini-transcribe", "language": "ru"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    return str(response.json().get("text") or "").strip()
+
+
+def voice_text(owner_id, contact_id, audio, transcribe, *, action, prefix=b""):
+    payload = audio.getvalue()
+    if not 0 < len(payload) <= 2_500_000:
+        raise RuntimeError("Запишите более короткое голосовое указание.")
+    claim(owner_id, contact_id, action, sha256(prefix + payload).hexdigest())
+    text = transcribe(payload, audio.type).strip()
+    if not text:
+        raise RuntimeError("Не удалось распознать голосовое указание.")
+    return text
+
+
+def load_editor(owner_id, contact_id, draft):
+    filters = _record(owner_id, "neona_first_message_editor", contact_id)
+    row = _get(filters)
+    if row is None:
+        text = draft["message"]
+        initial = {"state": "sent" if draft.get("sent") else "ready",
+                   "revision": max(1, int(draft.get("revision") or 1)),
+                   "hash": _digest(text), "encrypted": storage._encrypt_json({"text": text})}
+        if draft.get("sent"):
+            initial["message_id"] = draft.get("telegram_message_id")
+            initial["sent_at"] = draft.get("sent_at")
+        _insert(filters, "Редактор первого сообщения Неоны", initial)
+        row = _get(filters)
+    if row is None:
+        raise RuntimeError("Хранилище не подтвердило загрузку редактора.")
+    return row
+
+
+def _transition(owner_id, contact_id, base, result):
+    filters = _record(owner_id, "neona_first_message_editor", contact_id)
+    return storage._sb_patch(TASK_TABLE, {
+        **filters, "result->>revision": f"eq.{base['revision']}", "result->>hash": f"eq.{base['hash']}",
+        "result->>state": f"eq.{base['state']}",
+    }, {"result": result})
+
+
+def save_revision(owner_id, contact_id, base, text):
+    result = {**base, "revision": base["revision"] + 1,
+              "hash": _digest(text), "encrypted": storage._encrypt_json({"text": text})}
+    if not _transition(owner_id, contact_id, base, result):
+        raise RuntimeError("Версия изменилась в другой вкладке. Откройте карточку заново.")
+    return result
+
+
+def send_reviewed(owner_id, contact_id, base, text, transport):
+    if base["state"] != "ready" or not text.strip():
+        raise RuntimeError("Отправка уже выполнена или ожидает проверки.")
+    # Keep the existing cross-version deduplication token even across a rollback.
+    if _get(_record_legacy_send(owner_id, contact_id)):
+        raise RuntimeError("Для этого контакта уже есть попытка отправки. Повтор заблокирован.")
+    intent = {**base, "state": "sending", "revision": base["revision"] + 1,
+              "hash": _digest(text), "encrypted": storage._encrypt_json({"text": text}),
+              "dispatched_at": datetime.now(timezone.utc).isoformat()}
+    if not _transition(owner_id, contact_id, base, intent):
+        raise RuntimeError("Открыта устаревшая редакция. Проверьте текущий текст и нажмите отправку заново.")
+    claim(owner_id, contact_id, "send")
+    receipt = transport(text)
+    if int(receipt.get("message_id") or 0) <= 0:
+        raise RuntimeError("Telegram не подтвердил отправку.")
+    final = {**intent, "state": "sent", "message_id": int(receipt["message_id"]),
+             "sent_at": receipt["sent_at"]}
+    if not _transition(owner_id, contact_id, intent, final):
+        raise RuntimeError("Сообщение принято Telegram, но квитанция не сохранена. Повтор заблокирован.")
+    return receipt
+
+
+def _record_legacy_send(owner_id, contact_id):
+    operation = str(uuid5(NAMESPACE_URL, f"agency-w:neona:{owner_id}:{contact_id}:send:"))
+    return {"id": f"eq.{operation}", "owner_telegram_id": f"eq.{owner_id}",
+            "task_kind": "eq.neona_first_message_action"}
+
+
+def render_editor(owner_id, contact_id, draft, save, revise, validate, transport, on_sent):
+    row = load_editor(owner_id, contact_id, draft)
+    key = f"neona_chat_first_v2_{owner_id}_{contact_id}_{row['revision']}"
+    if st.session_state.pop(key + "_notice", False):
+        st.success("Изменение сохранено. Проверьте итоговый текст в поле.")
+    original = storage._decrypt_json(row["encrypted"])["text"]
+    if row["state"] != "ready":
+        st.text_area("Первое сообщение Неоны", value=original, key=key, height=160, disabled=True)
+        if row["state"] == "sent":
+            st.success("Сообщение отправлено. Повторная отправка недоступна.")
+        else:
+            st.warning("Отправка ожидает сверки с Telegram. Повтор заблокирован.")
+        return
+
+    with st.form(key, enter_to_submit=False):
+        text = st.text_area("Первое сообщение Неоны", value=original, height=160, max_chars=3500)
+        instruction = st.text_area("Что необходимо изменить?", max_chars=1600)
+        audio = st.audio_input("Голосовое указание")
+        edit = st.form_submit_button("Изменить сообщение")
+        submit = st.form_submit_button("Отправить сообщение", type="primary")
+
+    if edit:
         try:
-            fingerprint = sha256((message + "\n" + instruction).encode() + payload).hexdigest()
-            claim(owner_id, contact_id, "revise", fingerprint)
-            spoken = transcribe(payload, audio.type) if payload else ""
-            if payload and not spoken.strip():
-                raise RuntimeError("Не удалось распознать голосовое указание.")
-            updated = revise(message, "\n".join(filter(None, (instruction.strip(), spoken.strip()))))
-            revision = save(updated, new_revision=True)
-            st.session_state[f"neona_chat_first_{owner_id}_{contact_id}_{revision}_notice"] = "Изменение сохранено."
+            if not text.strip():
+                raise RuntimeError("Исходное сообщение пусто.")
+            spoken = voice_text(owner_id, contact_id, audio, transcribe_instruction, action="revise_audio",
+                                prefix=f"{row['revision']}:{text}".encode()) if audio else ""
+            request = "\n".join(filter(None, (instruction.strip(), spoken)))
+            if request:
+                token = _digest(f"{row['revision']}:{text}\n{request}")
+                claim(owner_id, contact_id, "revise", token)
+                text = revise(text, request)
+            saved = save_revision(owner_id, contact_id, row, text)
+            save(text, revision=saved["revision"])
+            st.session_state[f"neona_chat_first_v2_{owner_id}_{contact_id}_{saved['revision']}_notice"] = True
             st.rerun()
         except (RuntimeError, ValueError, requests.RequestException) as exc:
             st.warning(str(exc) if isinstance(exc, (RuntimeError, ValueError)) else "Сервис корректировки не подтвердил результат.")
-    if st.button("Отправить сообщение", key=key + "_send", type="primary", disabled=not message.strip()):
+        return
+
+    if submit:
+        if instruction.strip() or audio:
+            st.warning("Сначала примените указание и проверьте исправленный текст. Сообщение не отправлено.")
+            return
         try:
-            send(message.strip())
+            validate(text)
+            receipt = send_reviewed(owner_id, contact_id, row, text, transport)
+            on_sent(text, receipt)
+            st.rerun()
         except RuntimeError as exc:
             st.error(str(exc))
         except Exception:

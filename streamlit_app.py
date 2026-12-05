@@ -3150,11 +3150,14 @@ async def send_telegram_first_message(
     message,
     recipient_source_chat_id=None,
     recipient_access_hash=None,
+    *, preserve_text=False,
 ):
     """Отправляет одно утверждённое первое сообщение от аккаунта владельца."""
 
-    message = str(message or "").strip()
-    if not message:
+    message = str(message or "")
+    if not preserve_text:
+        message = message.strip()
+    if not message.strip():
         raise RuntimeError("Текст сообщения пуст.")
 
     owner_telegram_id = int(owner_telegram_id)
@@ -3221,6 +3224,9 @@ async def send_telegram_first_message(
             parse_mode=None,
             link_preview=False,
         )
+
+        if preserve_text and sent_message.raw_text != message:
+            raise RuntimeError("Telegram не подтвердил точное совпадение отправленного текста.")
 
         sent_at = datetime.now(
             ZoneInfo("Europe/Berlin")
@@ -6649,7 +6655,7 @@ def generate_neona_first_message(
     owner_name,
     passport_analysis,
     contact,
-    *, single_call=False,
+    *, single_call=False, owner_id=None,
 ):
     """Создаёт одно первое сообщение выбранному контакту."""
 
@@ -6689,6 +6695,13 @@ def generate_neona_first_message(
         "selected_magnet": choose_neona_magnet(contact),
     }
 
+    wishes = contact.get("first_message_owner_wishes")
+    if wishes is None and owner_id is not None:
+        from neona_first_message_editor import read_wishes
+        wishes = read_wishes(int(owner_id))
+    if wishes:
+        safe_contact["owner_wishes"] = str(wishes)[:3000]
+        system_prompt += "\nУчитывай общие пожелания владельца в данных контакта с соблюдением действующего регламента."
     if contact.get("source_type") == "telegram_chat":
         safe_contact["previous_dialog"] = contact.get("first_message_history", [])
         safe_contact["verified_public_activity"] = str(contact.get("public_info") or "")[:500]
@@ -6747,6 +6760,8 @@ def generate_neona_first_messages(
     owner_name,
     passport_analysis,
     selected_candidates,
+    *,
+    owner_id=None,
 ):
     """Пакетная кнопка: использует ту же единственную логику для каждого контакта."""
     result = {}
@@ -6756,6 +6771,7 @@ def generate_neona_first_messages(
             owner_name,
             passport_analysis,
             contact,
+            owner_id=owner_id,
         )
         result[contact_id] = {
             "message": message,
@@ -10963,6 +10979,13 @@ if telegram_login_valid or remembered_data:
 
                     # История знакомых хранится постоянно, но "сегодняшняя работа"
                     # должна начинаться заново каждый день.
+                    from neona_first_message_editor import render_wishes, transcribe_instruction
+
+                    try:
+                        render_wishes(int(telegram_id), transcribe_instruction)
+                    except (requests.RequestException, RuntimeError, ValueError):
+                        st.warning("Не удалось загрузить сохранённые пожелания Неоны.")
+
                     today_work_date = datetime.now(
                         ZoneInfo("Europe/Berlin")
                     ).date().isoformat()
@@ -11418,7 +11441,7 @@ if telegram_login_valid or remembered_data:
                                     ):
                                         try:
                                             if len(selected_daily_contacts) == 1 and selected_daily_contacts[0].get("source_type") == "telegram_chat":
-                                                from neona_first_message_editor import claim, private_history
+                                                from neona_first_message_editor import claim, private_history, read_wishes
                                                 from marketing_audience_chat import approved_neonia_project_portrait
 
                                                 target = dict(selected_daily_contacts[0])
@@ -11427,6 +11450,7 @@ if telegram_login_valid or remembered_data:
                                                 if previous.get("message"):
                                                     generated = {}
                                                 else:
+                                                    target["first_message_owner_wishes"] = read_wishes(int(telegram_id))
                                                     target["first_message_history"] = run_telegram_async(
                                                         private_history(int(telegram_id), target)
                                                     )
@@ -11444,6 +11468,7 @@ if telegram_login_valid or remembered_data:
                                             else:
                                                 generated = generate_neona_first_messages(
                                                     first_name, passport["analysis"], selected_daily_contacts,
+                                                    owner_id=telegram_id,
                                                 )
                                         except Exception as exc:
                                             generated = {}
@@ -11620,6 +11645,7 @@ if telegram_login_valid or remembered_data:
                                                     first_name,
                                                     passport["analysis"],
                                                     restore_contacts,
+                                                    owner_id=telegram_id,
                                                 )
                                             )
                                         except Exception:
@@ -13202,6 +13228,7 @@ if telegram_login_valid or remembered_data:
                                                     first_name,
                                                     passport["analysis"],
                                                     selected_contacts,
+                                                    owner_id=telegram_id,
                                                 )
                                             )
                                             for generated_id, new_draft in (
@@ -13306,6 +13333,7 @@ if telegram_login_valid or remembered_data:
                                             first_name,
                                             passport["analysis"],
                                             missing_contacts,
+                                            owner_id=telegram_id,
                                         )
                                         for contact_id, draft in generated.items():
                                             previous = drafts.get(
@@ -13440,11 +13468,11 @@ if telegram_login_valid or remembered_data:
                                         f"{username} · источник: {source_title}"
                                     )
                                     if contact.get("source_type") == "telegram_chat" and isinstance(draft, dict) and draft.get("message"):
-                                        from neona_first_message_editor import claim, private_history, render_editor
+                                        from neona_first_message_editor import private_history, render_editor
 
-                                        def save_first(value, *, new_revision, cid=contact_id, original=draft):
+                                        def save_first(value, *, revision, cid=contact_id, original=draft):
                                             updated = {**original, "message": value, "approved": False,
-                                                       "revision": int(original.get("revision") or 1) + int(new_revision)}
+                                                       "revision": revision}
                                             drafts[cid] = updated
                                             drafts.pop(str(cid), None)
                                             st.session_state[neona_drafts_key] = drafts
@@ -13465,21 +13493,7 @@ if telegram_login_valid or remembered_data:
                                                 raise RuntimeError("Неона не вернула изменённый текст.")
                                             return text.strip()
 
-                                        def transcribe_first(audio_bytes, mime):
-                                            key = os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip()
-                                            if not key:
-                                                raise RuntimeError("Выделенный ключ транскрипции Неоны недоступен.")
-                                            response = requests.post(
-                                                "https://api.openai.com/v1/audio/transcriptions",
-                                                headers={"Authorization": f"Bearer {key}"},
-                                                files={"file": ("instruction.wav", audio_bytes, mime or "audio/wav")},
-                                                data={"model": "gpt-4o-mini-transcribe", "language": "ru"},
-                                                timeout=30,
-                                            )
-                                            response.raise_for_status()
-                                            return str(response.json().get("text") or "").strip()
-
-                                        def send_first(value):
+                                        def validate_first(value):
                                             if any(int(event.get("telegram_id") or 0) == contact_id
                                                    and event.get("kind") != "story_reply" for event in sent_log):
                                                 raise RuntimeError("Первое сообщение этому контакту уже отправлялось.")
@@ -13488,11 +13502,14 @@ if telegram_login_valid or remembered_data:
                                             blockers = neona_first_message_blockers(value, contact)
                                             if blockers:
                                                 raise RuntimeError("Проверьте текст: " + ". ".join(blockers))
-                                            claim(int(telegram_id), contact_id, "send")
-                                            receipt = run_telegram_async(send_telegram_first_message(
+                                        def send_first(value):
+                                            return run_telegram_async(send_telegram_first_message(
                                                 telegram_id, contact_id, contact["username"], value,
                                                 contact.get("source_chat_id"), contact.get("access_hash"),
+                                                preserve_text=True,
                                             ))
+
+                                        def on_sent_first(value, receipt):
                                             draft.update(message=value, sent=True, approved=True, sent_at=receipt["sent_at"],
                                                          telegram_message_id=receipt["message_id"],
                                                          status="Первое сообщение отправлено")
@@ -13503,10 +13520,12 @@ if telegram_login_valid or remembered_data:
                                                              "kind": "first_message_owner_review"})
                                             st.session_state[sent_log_key] = sent_log
                                             persist_workspace_if_changed(telegram_id, force=True)
-                                            st.rerun()
 
-                                        render_editor(int(telegram_id), contact_id, draft, save_first,
-                                                      revise_first, transcribe_first, send_first)
+                                        try:
+                                            render_editor(int(telegram_id), contact_id, draft, save_first,
+                                                          revise_first, validate_first, send_first, on_sent_first)
+                                        except (requests.RequestException, RuntimeError, ValueError):
+                                            st.error("Не удалось подтвердить состояние редактора. Отправка недоступна.")
                                         if draft.get("sent") and draft.get("telegram_message_id"):
                                             try:
                                                 replies = run_telegram_async(private_history(
@@ -13608,6 +13627,7 @@ if telegram_login_valid or remembered_data:
                                                             first_name,
                                                             passport["analysis"],
                                                             contact,
+                                                            owner_id=telegram_id,
                                                         )
                                                     )
                                                     drafts[contact_id] = {
@@ -13712,6 +13732,7 @@ if telegram_login_valid or remembered_data:
                                                             first_name,
                                                             passport["analysis"],
                                                             contact,
+                                                            owner_id=telegram_id,
                                                         )
                                                     )
                                                     draft = {
@@ -13832,6 +13853,7 @@ if telegram_login_valid or remembered_data:
                                                             first_name,
                                                             passport["analysis"],
                                                             contact,
+                                                            owner_id=telegram_id,
                                                         )
                                                     )
                                                     draft = {

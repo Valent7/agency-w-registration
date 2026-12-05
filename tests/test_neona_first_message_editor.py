@@ -30,3 +30,96 @@ def test_same_action_cannot_claim_twice():
         else:
             raise AssertionError("duplicate claim was accepted")
         assert reserve.call_args_list[0] == reserve.call_args_list[1]
+
+
+def test_stale_send_cannot_reach_transport():
+    transport = Mock()
+    row = {"state": "ready", "revision": 4, "hash": "old"}
+    with patch.object(editor, "_get", return_value=None), patch.object(
+        editor, "_transition", return_value=[]
+    ), patch.object(editor.storage, "_encrypt_json", return_value="encrypted"):
+        try:
+            editor.send_reviewed(1, 2, row, "Старая версия", transport)
+        except RuntimeError as exc:
+            assert "устаревшая редакция" in str(exc)
+        else:
+            raise AssertionError("an old revision cannot be sent")
+    transport.assert_not_called()
+
+
+def test_explicit_send_transmits_exact_form_text_and_persists_receipt():
+    transport = Mock(return_value={"message_id": 1212, "sent_at": "2026-12-05T12:00:00Z"})
+    text = "Проверенный текст  \n  с пробелами."
+    row = {"state": "ready", "revision": 4, "hash": "saved"}
+    with patch.object(editor, "_get", return_value=None), patch.object(
+        editor, "_transition", return_value=[{}]
+    ) as update, patch.object(editor, "claim"), patch.object(
+        editor.storage, "_encrypt_json", side_effect=lambda data: data
+    ):
+        result = editor.send_reviewed(1, 2, row, text, transport)
+    assert result["message_id"] == 1212
+    transport.assert_called_once_with(text)
+    assert update.call_args_list[0].args[3]["encrypted"]["text"] == text
+    assert update.call_args_list[1].args[3]["state"] == "sent"
+
+
+def test_edit_form_never_calls_transport_and_blocks_send_with_pending_instruction():
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string("""
+from neona_first_message_editor import render_editor
+from unittest.mock import Mock
+def revise(original, instruction):
+    return original + " " + instruction
+render_editor(1, 2, {"message":"Исходное сообщение"}, lambda *args,**kwargs: None, revise,
+              lambda text: None, Mock(side_effect=AssertionError("transport called")), lambda *args: None)
+""")
+    row = {"state": "ready", "revision": 1, "hash": "test", "encrypted": {"text": "Исходное сообщение"}}
+    with patch.object(editor, "load_editor", side_effect=lambda *args: row), patch.object(
+        editor.storage, "_decrypt_json", side_effect=lambda data: data
+    ), patch.object(editor, "claim"), patch.object(editor, "send_reviewed") as send, patch.object(
+        editor, "save_revision", side_effect=lambda _,__,old,text: row.update(
+            revision=old["revision"]+1, encrypted={"text":text}) or row
+    ):
+        app.run()
+        app.text_area[1].set_value("Уточнить")
+        app.button[1].click().run()
+        assert "Сообщение не отправлено" in app.warning[0].value
+        app.button[0].click().run()
+        assert app.text_area[0].value == "Исходное сообщение Уточнить"
+        app.run()
+        send.assert_not_called()
+        assert not app.exception
+
+
+def test_voice_wishes_are_saved_without_accessing_send_transport():
+    from types import SimpleNamespace
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string("""
+from neona_first_message_editor import render_wishes
+render_wishes(1, lambda bytes, mime: 'Писать коротко.')
+""")
+    audio = SimpleNamespace(getvalue=lambda: b"synthetic audio", type="audio/wav")
+    with patch.object(editor, "read_wishes", return_value="Доброжелательный тон."), patch.object(
+        editor, "save_wishes", return_value=[{}]
+    ) as save, patch.object(editor, "claim") as claim, patch.object(
+        editor.st, "audio_input", return_value=audio
+    ), patch.object(editor, "send_reviewed") as send:
+        app.run()
+        assert not save.called
+        app.button[0].click().run()
+        claim.assert_called_once()
+        save.assert_called_once_with(1, "Доброжелательный тон.\nПисать коротко.")
+        send.assert_not_called()
+        assert not app.exception
+
+
+def test_confirmed_legacy_send_blocks_all_retries():
+    transport = Mock()
+    with patch.object(editor, "_get", return_value={"action": "send"}):
+        try:
+            editor.send_reviewed(1, 2, {"state": "ready"}, "Любой текст", transport)
+        except RuntimeError as exc:
+            assert "Повтор заблокирован" in str(exc)
+        else:
+            raise AssertionError("a previous send was not recognized")
+    transport.assert_not_called()
