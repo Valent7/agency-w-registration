@@ -27,6 +27,12 @@ def load_editor_functions():
     return namespace
 
 
+def bind(function, namespace):
+    rebound = type(function)(function.__code__, namespace, argdefs=function.__defaults__)
+    rebound.__kwdefaults__ = function.__kwdefaults__
+    return rebound
+
+
 class FirstMessageQualityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -52,7 +58,7 @@ class FirstMessageQualityTests(unittest.TestCase):
             return "Ошибка OpenAI: project_spend_limit_exceeded"
 
         func = self.fns["ask_neona_draft"]
-        isolated = type(func)(func.__code__, {"ask_openai": fake_api})
+        isolated = bind(func, {"ask_openai": fake_api})
         with self.assertRaisesRegex(RuntimeError, "project_spend_limit_exceeded"):
             isolated("system", "request", model=None)
 
@@ -72,9 +78,9 @@ class FirstMessageQualityTests(unittest.TestCase):
             "ask_openai":fake_api,
         })
         helper = self.fns["ask_neona_draft"]
-        namespace["ask_neona_draft"] = type(helper)(helper.__code__, namespace)
+        namespace["ask_neona_draft"] = bind(helper, namespace)
         func = self.fns["generate_neona_first_message"]
-        isolated = type(func)(func.__code__,namespace)
+        isolated = bind(func, namespace)
         with self.assertRaisesRegex(RuntimeError,"Черновик не создан"):
             isolated("Валентина",{"target":"time"},
                      {"telegram_id":21,"first_name":"Ирина","name":"Ирина"})
@@ -96,9 +102,9 @@ class FirstMessageQualityTests(unittest.TestCase):
             "ask_openai":fake_api,
         })
         helper = self.fns["ask_neona_draft"]
-        namespace["ask_neona_draft"] = type(helper)(helper.__code__, namespace)
+        namespace["ask_neona_draft"] = bind(helper, namespace)
         func = self.fns["generate_neona_first_message"]
-        isolated = type(func)(func.__code__,namespace)
+        isolated = bind(func, namespace)
         result=isolated("Валентина",{"target":"time"},
                         {"telegram_id":22,"first_name":"Ирина","name":"Ирина"})
         self.assertIn("Мы помогаем",result)
@@ -139,9 +145,9 @@ class FirstMessageQualityTests(unittest.TestCase):
             "ask_openai":fake_api,
         })
         helper = self.fns["ask_neona_draft"]
-        namespace["ask_neona_draft"] = type(helper)(helper.__code__, namespace)
+        namespace["ask_neona_draft"] = bind(helper, namespace)
         fn=self.fns["generate_neona_first_message"]
-        isolated=type(fn)(fn.__code__,namespace)
+        isolated=bind(fn, namespace)
         answer=isolated("Валентина",{},{"telegram_id":23,"name":"Ирина"})
         self.assertGreater(len(answer), 1000)
         self.assertEqual(answer,long_text.strip())
