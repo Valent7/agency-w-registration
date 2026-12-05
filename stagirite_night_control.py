@@ -369,4 +369,11 @@ def worker_forever(poll_seconds=60):
             run_cycle(storage)
         except Exception as exc:
             print(f"[StagiriteNight] cycle_failure={type(exc).__name__}",flush=True)
+        # Default off until the Director cycle and its financial guard are accepted.
+        if os.getenv("NEONIA_DIRECTOR_MORNING_ENABLED") == "1":
+            from neonia_pilot_daily import run_director_morning
+            try:
+                run_director_morning()
+            except Exception as exc:
+                print(f"[StagiriteMorning] cycle_failure={type(exc).__name__}", flush=True)
         time.sleep(poll_seconds)

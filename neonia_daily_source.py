@@ -5,6 +5,8 @@ personal contacts or another chat. Read and compare the source of saved
 Stagirite daily batches against the owner's durable workspace preference.
 """
 
+PILOT_RUN_TASK = "neonia_v85_scan_run"
+
 CANDIDATE_POLICY_VERSION = "network-non-ai-v2"
 
 
@@ -62,6 +64,32 @@ def selected_chat_details(state):
                 continue
         except (TypeError, ValueError):
             continue
-        if chat.get("type") in {"Группа", "Супергруппа"}:
+        if chat.get("type") in {"Группа", "Супергруппа", "Канал"}:
             return chat
     return None
+
+
+def queue_summary(progress, mode, chat_id, daily, contacts=(), processed=(), *, chat_title=None):
+    """Project the selected queue and the matching Stagirite batch for display."""
+    progress = progress if isinstance(progress, dict) else {}
+    daily = daily or {}
+    today = len(set(daily.get("candidate_ids") or ())) if (
+        daily.get("active") and not daily.get("fallback_from_group")
+    ) else 0
+    if mode == "chats":
+        checkpoint = (progress.get("public_message_checkpoints") or {}).get(str(chat_id)) or {}
+        title = chat_title or progress.get("preferred_chat_title") or "выбранное сообщество"
+        available = checkpoint.get("telegram_recent_count")
+        if available is None and checkpoint.get("members_exhausted"):
+            available = checkpoint.get("member_offset", 0)
+        return {"source": f"Telegram-чат: {title}", "metrics": (
+            ("Доступный список участников", available if available is not None else "Не подтверждён"),
+            ("Позиций участников прочитано", checkpoint.get("member_offset", 0)),
+            ("Архив публикаций", "Исчерпан" if checkpoint.get("older_exhausted") else "Доступен для поиска"),
+            ("Сегодня", today),
+        )}
+    ids = {str(c["telegram_id"]) for c in contacts if isinstance(c, dict) and c.get("telegram_id")}
+    done = len(ids.intersection(map(str, processed)))
+    return {"source": "Личные контакты Telegram", "metrics": (
+        ("Всего", len(ids)), ("Отработано", done), ("Осталось", len(ids) - done), ("Сегодня", today),
+    )}
