@@ -104,3 +104,15 @@ def test_named_self_introduction_with_optional_pronoun_matches_approved_role():
             audience, f"{intro}, куратор по формированию цепочки Солидар.",
             name="Елена Сыслова",
         )
+
+
+def test_public_self_introduction_can_relate_role_without_matching_display_alias():
+    audience = selected._approved_activities({"summary": "Обучение партнёров, лидер команды"})
+    assert selected._attributed_activity(
+        audience, "Я Елена Сыслова, куратор по формированию цепочки Солидар.",
+        name="Elena Syslova",
+    )
+    assert selected._attributed_activity(
+        audience, "В гостях Елена Сыслова, куратор по формированию цепочки Солидар.",
+        name="Elena Syslova",
+    ) is None

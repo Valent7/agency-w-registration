@@ -73,6 +73,7 @@ ROLE_LABEL = re.compile(
     r"|(?:co )?founder|куратор\w*|наставник\w*|дистрибьютор\w*|представитель|селлер\w*)\b"
     r"|\b(?:руководитель|лидер|куратор|наставник) (?:команд\w*|структур\w*|партн[её]р\w*)\b"
 )
+SELF_INTRODUCTION = re.compile(r"^\s*[Яя]\s+[А-ЯЁA-Z][\w-]*(?:\s+[А-ЯЁA-Z][\w-]*){0,3}\s*[,—–]\s*")
 OWN_OFFER = re.compile(
     r"^(?:набор|обучение|адаптация|сопровождение) (?:новых )?(?:в команд\w*|партн[её]р\w*|новичк\w*)\b"
 )
@@ -87,7 +88,8 @@ def _attributed_activity(activities, content, *, profile=False, name="", usernam
         if not phrase or UNATTRIBUTED.search(phrase) or THIRD_PARTY.search(phrase):
             continue
         own_name = _normalized(name)
-        role_line = phrase.removeprefix("я ")
+        introduction = SELF_INTRODUCTION.match(excerpt)
+        role_line = _normalized(excerpt[introduction.end():]) if introduction else phrase.removeprefix("я ")
         if own_name:
             role_line = role_line.removeprefix(own_name + " ")
         direct_contact = bool(username and re.search(rf"(?<!\w)@{re.escape(username)}\b", excerpt, re.I))
