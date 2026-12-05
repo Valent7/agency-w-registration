@@ -135,6 +135,10 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_nam
         if int(entity.id) != int(chat["chat_id"]) or not entity.username:
             raise RuntimeError("Telegram не подтвердил точный выбранный источник.")
         progress = dict(checkpoint)
+        recheck = not progress.get("verified_presentation_history")
+        if recheck:
+            progress.pop("members_exhausted", None)
+            progress["member_offset"] = 0
         offset = int(progress.get("member_offset") or 0)
         members, bios, note = [], {}, ""
         if not progress.get("members_exhausted"):
@@ -164,14 +168,16 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_nam
                     bios[member.id] = str(getattr(full.full_user, "about", "") or "")
         newest = int(progress.get("newest") or 0)
         oldest = int(progress.get("oldest") or 0)
-        messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, min_id=newest,
-                                                           reverse=bool(newest))]
+        min_id = 0 if recheck else newest
+        messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, min_id=min_id,
+                                                           reverse=bool(min_id))]
         if not messages and oldest and not progress.get("older_exhausted"):
             messages = [m async for m in client.iter_messages(entity, limit=MESSAGE_PAGE, offset_id=oldest)]
             progress["older_exhausted"] = len(messages) < MESSAGE_PAGE
         if messages:
             progress["newest"] = max(newest, max(message.id for message in messages))
             progress["oldest"] = min(oldest or messages[-1].id, min(message.id for message in messages))
+        progress["verified_presentation_history"] = True
         return members, bios, messages, progress, note
     finally:
         await client.disconnect()

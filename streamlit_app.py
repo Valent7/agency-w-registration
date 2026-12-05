@@ -5567,10 +5567,12 @@ def prepare_candidates_for_stagirite(
         if not saved_source or str(saved_source["chat_id"]) != str(state["selected_source_chat"]):
             raise RuntimeError("Выбранный источник изменился. Обновите кабинет.")
         state["chats"] = [saved_source]
-        excluded = {
-            int(value) for value in [*(exclude_ids or []), *st.session_state.get(processed_key, [])]
-            if str(value).isdigit()
-        }
+        from stagirite_center import get_all_shown_candidate_ids_for_stagirite
+
+        # The legacy queue marked imported profile cards as processed even
+        # when Stagirite never showed them. Use the actual presentation history.
+        excluded = {int(value) for value in (exclude_ids or []) if str(value).isdigit()}
+        excluded.update(get_all_shown_candidate_ids_for_stagirite(owner_id))
         excluded.update(
             int(item["telegram_id"])
             for key in (f"neonia_excluded_candidates_{owner_id}", f"neona_first_message_sent_log_{owner_id}")
