@@ -373,6 +373,7 @@ class Config:
     openai_api_key: str
     transcription_api_key: str = ""
     draft_only: bool = False
+    inbound_finance: Any = None
 
 
 def _value(name: str, default: str = "") -> str:
@@ -4058,6 +4059,9 @@ def _transcribe_audio_with_model(
         mime_type=mime_type,
         bytes=path.stat().st_size if path.exists() else 0,
     )
+    if getattr(config, "inbound_finance", None) is not None:
+        payload = config.inbound_finance.request_audio(config, path, model, mime_type)
+        return str(payload.get("text") or "").strip()
     with path.open("rb") as audio_file:
         response = requests.post(
             "https://api.openai.com/v1/audio/transcriptions",

@@ -455,6 +455,9 @@ def _clear_stale_meeting_context(context):
 
 
 def _call_openai(config, instructions: str, text: str) -> str:
+    if getattr(config, "inbound_finance", None) is not None:
+        from neona_dialog_policy_v3 import _call_reasoning_model
+        return _call_reasoning_model(config, instructions, text)
     response = requests.post(
         "https://api.openai.com/v1/responses",
         headers={

@@ -59,6 +59,22 @@ async def prepare_existing_dialog_draft(
     context = dict(state.get("context") or {})
     if str(context.get("channel") or "telegram") != source:
         raise core.DialogError("Канал не совпадает с сохранённым диалогом.")
+    if source == "telegram":
+        from neona_inbound_finance import InboundFinance
+
+        # A receipt is positive authorization. Old allowlists and dialog
+        # records alone do not authorize a new acceptance run.
+        if context.get("telegram_followup_mode") != "allowed" or (
+            state.get("stage") == "contact_closed"
+            or context.get("contact_dialog_closed")
+            or context.get("contact_boundary") in {"do_not_contact", "owner_only"}
+        ):
+            raise core.DialogError("Сопровождение этого диалога не разрешено.")
+        fence = max(int(context.get("confirmed_outbound_id") or 0),
+                    int(state.get("last_incoming_message_id") or 0))
+        if not context.get("confirmed_outbound_id") or int(message_id) <= fence:
+            raise core.DialogError("Сообщение не новее подтверждённой границы диалога.")
+        config = replace(config, inbound_finance=InboundFinance(owner_id, contact_id, message_id))
     attempts = dict(context.get("inbound_draft_attempts") or {})
     event = str(message_id)
     if event in attempts:
@@ -98,6 +114,16 @@ async def prepare_telegram_draft(
     kind = core._telegram_message_kind(message)
     if kind != expected_kind and (expected_kind != "voice" or kind != "audio"):
         raise core.DialogError("Тип входящего сообщения не совпадает с контрольным сценарием.")
+
+    if kind not in {"text", "voice", "audio"}:
+        raise core.DialogError("Для этой контрольной проверки доступен текст или короткое голосовое.")
+    if kind in {"voice", "audio"}:
+        media = getattr(message, "voice", None) or getattr(message, "audio", None)
+        seconds = next((getattr(attribute, "duration", 0)
+                        for attribute in getattr(media, "attributes", ())
+                        if getattr(attribute, "duration", 0)), 0)
+        if not 0 < seconds <= 60:
+            raise core.DialogError("Длительность голосового не подтверждена или превышает минуту.")
 
     async def read_text(scoped_config):
         return await core._incoming_message_text(scoped_config, message)

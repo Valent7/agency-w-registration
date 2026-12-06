@@ -54,7 +54,7 @@ class StoryUsage:
     def __init__(self):
         self.calls = []
 
-    def request(self, kind, url, **kwargs):
+    def request(self, kind, url, *, price=None, **kwargs):
         call = {"kind": kind, "actual_nusd": None}
         self.calls.append(call)
         response = requests.post(url, **kwargs)
@@ -63,7 +63,7 @@ class StoryUsage:
         response.raise_for_status()
         data = response.json()
         try:
-            actual = usage_cost_nusd(kind, data)
+            actual = price(data) if price is not None else usage_cost_nusd(kind, data)
         except (KeyError, TypeError, ValueError):
             return data
         call["actual_nusd"] = actual

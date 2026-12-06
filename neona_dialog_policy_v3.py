@@ -161,6 +161,16 @@ def _call_pilot_budgeted(config, instructions: str, input_text: str, owner_id: i
 
 
 def _call_reasoning_model(config, instructions: str, input_text: str, *, owner_id: int | None = None) -> str:
+    if getattr(config, "inbound_finance", None) is not None:
+        models = _model_candidates()
+        if not models:
+            raise RuntimeError("Модель Неоны не настроена.")
+        answer = _response_text(config.inbound_finance.request_text(
+            config, models[0], instructions, input_text,
+        ))
+        if not answer:
+            raise RuntimeError("Неона не получила ответ модели.")
+        return answer
     if _pilot_selected(owner_id):
         return _call_pilot_budgeted(config, instructions, input_text, int(owner_id))
     last_error = None
