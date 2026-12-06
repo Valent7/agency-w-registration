@@ -320,11 +320,22 @@ def _director_morning_results(*, prepare_comments=True):
     from stagirite_center import ensure_weekly_candidates_for_neona
 
     try:
+        from neonia_selected_source import selected_chat_details
+
+        def progress():
+            state, _ = telegram._workspace_state(PILOT_OWNER)
+            chat = selected_chat_details(state)
+            key = str(chat["chat_id"]) if chat else ""
+            positions = (state.get("source_progress") or {}).get("public_message_checkpoints") or {}
+            return key, positions.get(key)
+
         partners = {}
-        # Every pass saves its cursor and cards. Stop on exhaustion or a provider pause.
         for _ in range(12):
+            before = progress()
             partners = ensure_weekly_candidates_for_neona(PILOT_OWNER, force_prepare=True, morning=True)
-            if partners.get("complete") or not partners.get("can_continue"):
+            after = progress()
+            if (not partners.get("ok") or partners.get("complete") or after[0] != before[0]
+                    or (after == before and not partners.get("candidate_ids"))):
                 break
         else:
             partners["message"] += " Достигнут предел порций за утренний запуск."
