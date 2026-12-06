@@ -2488,12 +2488,13 @@ async def sync_owner_once(
     отвечает на старую переписку. Следующие новые сообщения обрабатывает.
     """
     from neonia_delegation_policy import PILOT_OWNER
-    from neona_inbound_draft import followup_allowed, process_telegram_turn
+    from neona_inbound_draft import followup_allowed, prepare_telegram_draft, process_telegram_turn
 
     config = load_config(draft_only=int(owner_id) == PILOT_OWNER)
     director_route = int(owner_id) == PILOT_OWNER
     automatic_cutover = telegram_automatic_cutover(owner_id) if director_route else None
-    allowed = _allowed_contacts(config, int(owner_id)) if not director_route or automatic_cutover else {}
+    draft_cutover = telegram_draft_cutover(owner_id) if director_route else None
+    allowed = _allowed_contacts(config, int(owner_id)) if not director_route or automatic_cutover or draft_cutover else {}
     stats = {
         "allowed": len(allowed),
         "initialized": 0,
@@ -2606,6 +2607,21 @@ async def sync_owner_once(
                 latest = await client.get_messages(entity, limit=1)
                 if latest and not latest[0].out:
                     try:
+                        if draft_cutover:
+                            message = latest[0]
+                            context = state["context"]
+                            cursor = max(int(context["confirmed_outbound_id"]),
+                                         int(state.get("last_incoming_message_id") or 0))
+                            if (message.date >= draft_cutover and int(message.id) > cursor
+                                    and str(message.id) not in (context.get("inbound_draft_attempts") or {})):
+                                result = await prepare_telegram_draft(
+                                    config, client, owner_id=owner_id, owner_name=owner_name,
+                                    contact_id=contact_id, message_id=int(message.id),
+                                    expected_kind=_telegram_message_kind(message),
+                                )
+                                stats["processed"] += int(result["status"] in {"draft", "no_reply"})
+                                print(f"[NeonaStable] control_result={result['status']}", flush=True)
+                            continue
                         replied = await process_telegram_turn(config, client, entity, state, latest[0], owner_name)
                     except (requests.RequestException, RuntimeError, DialogError) as exc:
                         print(f"[NeonaStable] incoming turn stopped: {type(exc).__name__}", flush=True)
@@ -4382,6 +4398,18 @@ def telegram_acceptance_owner_id() -> int | None:
     return int(configured) if configured.isdecimal() and int(configured) > 0 else None
 
 
+def telegram_draft_cutover(owner_id):
+    from neonia_delegation_policy import PILOT_OWNER
+
+    if int(owner_id) != PILOT_OWNER or telegram_acceptance_owner_id() != int(owner_id):
+        return None
+    try:
+        cutover = datetime.fromisoformat(os.getenv("NEONA_TELEGRAM_DRAFT_AFTER", ""))
+    except ValueError:
+        return None
+    return cutover.astimezone(UTC) if cutover.tzinfo else None
+
+
 def telegram_automatic_cutover(owner_id):
     from neonia_delegation_policy import PILOT_OWNER
 
@@ -4413,8 +4441,9 @@ def _owners(config: Config) -> list[tuple[int, str]]:
     from agency_access_control import is_agency_access_revoked
     acceptance_owner = telegram_acceptance_owner_id()
     from neonia_delegation_policy import PILOT_OWNER
-    ids = [id_ for id_ in ids if id_ != acceptance_owner and not is_agency_access_revoked(id_)
-           and (id_ != PILOT_OWNER or telegram_automatic_cutover(id_) is not None)]
+    ids = [id_ for id_ in ids if not is_agency_access_revoked(id_)
+           and ((id_ != PILOT_OWNER and id_ != acceptance_owner)
+                or (id_ == PILOT_OWNER and (telegram_draft_cutover(id_) or telegram_automatic_cutover(id_))))]
     if not ids:
         return []
 

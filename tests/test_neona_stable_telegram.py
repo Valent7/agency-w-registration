@@ -37,6 +37,16 @@ def test_cutover_requires_explicit_owner_date_and_cleared_audit(monkeypatch):
     assert core.telegram_automatic_cutover(42) is None
 
 
+def test_audit_admits_only_explicit_draft_mode(monkeypatch):
+    monkeypatch.setenv("NEONA_TELEGRAM_AUTO_OWNER_ID", str(PILOT_OWNER))
+    monkeypatch.setenv("NEONA_TELEGRAM_AUTO_AFTER", NOW.isoformat())
+    monkeypatch.setenv("NEONA_TELEGRAM_ACCEPTANCE_OWNER_ID", str(PILOT_OWNER))
+    monkeypatch.setenv("NEONA_TELEGRAM_DRAFT_AFTER", NOW.isoformat())
+    assert core.telegram_draft_cutover(PILOT_OWNER) == NOW
+    assert core.telegram_automatic_cutover(PILOT_OWNER) is None
+    assert core.telegram_draft_cutover(42) is None
+
+
 def test_closed_dialogs_including_director_exclusion_cannot_run(monkeypatch):
     monkeypatch.setenv("NEONA_TELEGRAM_EXCLUDED_CONTACT_IDS", "123456")
     assert not inbound.followup_allowed(state(), CONTACT)
