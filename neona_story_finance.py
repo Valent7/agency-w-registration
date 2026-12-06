@@ -46,6 +46,11 @@ def _rpc(name, owner_id, operation_id, **kwargs):
     return response.json()
 
 
+def reserve_neona(owner_id, operation_id, kind, estimate_cents):
+    return _rpc("marketing_reserve_neona", owner_id, operation_id,
+                p_kind=kind, p_estimate=estimate_cents)
+
+
 def reserve_story(owner_id, operation_id):
     return _rpc("marketing_reserve_story", owner_id, operation_id)
 
@@ -54,7 +59,7 @@ class StoryUsage:
     def __init__(self):
         self.calls = []
 
-    def request(self, kind, url, **kwargs):
+    def request(self, kind, url, *, price=None, **kwargs):
         call = {"kind": kind, "actual_nusd": None}
         self.calls.append(call)
         response = requests.post(url, **kwargs)
@@ -63,7 +68,7 @@ class StoryUsage:
         response.raise_for_status()
         data = response.json()
         try:
-            actual = usage_cost_nusd(kind, data)
+            actual = price(data) if price is not None else usage_cost_nusd(kind, data)
         except (KeyError, TypeError, ValueError):
             return data
         call["actual_nusd"] = actual

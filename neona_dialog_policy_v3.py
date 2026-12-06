@@ -161,6 +161,16 @@ def _call_pilot_budgeted(config, instructions: str, input_text: str, owner_id: i
 
 
 def _call_reasoning_model(config, instructions: str, input_text: str, *, owner_id: int | None = None) -> str:
+    if getattr(config, "inbound_finance", None) is not None:
+        models = _model_candidates()
+        if not models:
+            raise RuntimeError("Модель Неоны не настроена.")
+        answer = _response_text(config.inbound_finance.request_text(
+            config, models[0], instructions, input_text,
+        ))
+        if not answer:
+            raise RuntimeError("Неона не получила ответ модели.")
+        return answer
     if _pilot_selected(owner_id):
         return _call_pilot_budgeted(config, instructions, input_text, int(owner_id))
     last_error = None
@@ -286,6 +296,9 @@ def _repair_false_legacy_stage(stage: str, context: dict) -> tuple[str, dict]:
 
 def _dialog_instructions(owner_name: str, first_name: str, context: dict, greet: bool) -> str:
     history = legacy._dialog_context_block(context, max_turns=12)
+    recent = str(context.get("recent_dialog_text") or "").strip()
+    if context.get("confirmed_outbound_id") and recent:
+        history += "\nПоследние реплики Telegram:\n" + recent
     forms = _owner_forms(owner_name)
     personality = _personalize_owner_text(_load_personality(), owner_name)
     greeting_rule = (
