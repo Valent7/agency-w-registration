@@ -227,6 +227,8 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
             except FloodWaitError as exc:
                 _save_telegram_wait(owner_id, exc.seconds)
                 raise
+            except (TimeoutError, RPCError):
+                evidence = None
             if evidence is None:
                 draft = {"description": "Содержание Story недоступно.", "reply": ""}
             else:
@@ -306,7 +308,7 @@ def _search_and_prepare_replies(owner_id):
     return "Доступная лента проверена. Других ещё не обработанных публичных Stories с подписью пока нет."
 
 
-def run_daily_stories(owner_id):
+def run_daily_stories(owner_id, *, prepare_comments=False):
     """Run one bounded radar pass and report the stored selection."""
     from neonia_delegation_policy import PILOT_OWNER
     from neonia_pilot_daily import TelegramSearchPaused
@@ -321,7 +323,14 @@ def run_daily_stories(owner_id):
         with selected_search_lock(owner_id, scope="stories"):
             saved = load_story_reply_topics(owner_id) or {}
             items = saved.get("recommendations", [])
-            if len(present_story_selection(owner_id, items)) >= 5:
+            if prepare_comments:
+                for _ in range(8):
+                    reason = _search_and_prepare_replies(owner_id)
+                    if not reason.startswith("Доступны следующие страницы"):
+                        break
+                else:
+                    reason = "Достигнут предел страниц Stories за утренний запуск."
+            elif len(present_story_selection(owner_id, items)) >= 5:
                 reason = "Пять актуальных Stories уже сохранены."
             else:
                 batch = _scan_next_stories(owner_id, items, saved.get("next_state"))
