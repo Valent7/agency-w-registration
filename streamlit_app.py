@@ -10709,7 +10709,7 @@ if telegram_login_valid or remembered_data:
                         st.error("Маркетинговый чат временно недоступен. Ваши прежние данные сохранены.")
 
                 elif selected_agent == "Неона":
-                    from neona_first_message_editor import render_owner_chat
+                    from neona_first_message_editor import render_control_draft, render_owner_chat
                     from marketing_audience_chat import knowledge_for_owner
 
                     from neonia_delegation_policy import PILOT_OWNER
@@ -10720,6 +10720,7 @@ if telegram_login_valid or remembered_data:
                         return ask_openai(system, prompt, project_key_env=project_key_env)
 
                     render_owner_chat(int(telegram_id), reply_to_neona_owner, knowledge_for_owner)
+                    render_control_draft(int(telegram_id))
 
                     st.caption(
                         "Неона получает только людей, которых выбрал владелец. "

@@ -90,6 +90,36 @@ def save_wishes(owner_id, text):
     }, prefer="resolution=merge-duplicates,return=representation")
 
 
+def render_control_draft(owner_id):
+    """Show the most recent saved acceptance draft in the existing owner chat."""
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner_id) != PILOT_OWNER:
+        return
+    try:
+        rows = storage._sb_get("agency_dialog_states", {
+            "owner_telegram_id": f"eq.{int(owner_id)}",
+            "context->>telegram_followup_mode": "eq.allowed",
+            "context->inbound_draft_attempts": "not.is.null",
+            "select": "context,stage",
+            "order": "updated_at.desc",
+            "limit": 10,
+        })
+    except (requests.RequestException, RuntimeError):
+        return
+    for row in rows:
+        context = row["context"]
+        if (row.get("stage") == "contact_closed" or context.get("contact_dialog_closed")
+                or context.get("contact_boundary") in {"do_not_contact", "owner_only"}):
+            continue
+        drafts = [(int(event), record["text"]) for event, record in
+                  (context.get("inbound_draft_attempts") or {}).items()
+                  if event.isdecimal() and record.get("status") == "draft" and record.get("text")]
+        if drafts:
+            st.caption("Контрольный ответ Неоны · не отправлен")
+            st.text(max(drafts)[1])
+            return
+
+
 def render_owner_chat(owner_id, ask_openai, knowledge_for_owner):
     st.markdown("### 💬 Чат с Неоной")
     st.caption("Поставьте галочку перед отправкой, если хотите, чтобы Неона постоянно учитывала эти требования.")
