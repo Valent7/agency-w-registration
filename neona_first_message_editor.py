@@ -160,12 +160,42 @@ def transcribe_instruction(audio_bytes, mime):
     return str(response.json().get("text") or "").strip()
 
 
+def _metered_owner_voice(owner_id, contact_id, fingerprint, payload, mime):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import wave
+    from neona_inbound_finance import InboundFinance
+
+    with BytesIO(payload) as audio:
+        try:
+            with wave.open(audio, "rb") as wav:
+                seconds = wav.getnframes() / wav.getframerate()
+        except (wave.Error, EOFError, ZeroDivisionError) as exc:
+            raise RuntimeError("Длительность записи не подтверждена.") from exc
+        if not 0 < seconds <= 30:
+            raise RuntimeError("Запишите указание длительностью до 30 секунд.")
+        audio.seek(0)
+        config = SimpleNamespace(
+            openai_api_key=os.getenv("NEONA_OPENAI_API_KEY", "").strip(),
+            transcription_api_key=os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip(),
+        )
+        finance = InboundFinance(owner_id, contact_id, fingerprint, source="director-cabinet-voice")
+        result = finance.request_audio_file(config, "instruction.wav", audio,
+                                            "gpt-4o-mini-transcribe", mime or "audio/wav")
+    return str(result.get("text") or "").strip()
+
+
 def voice_text(owner_id, contact_id, audio, transcribe, *, action, prefix=b""):
     payload = audio.getvalue()
     if not 0 < len(payload) <= 2_500_000:
         raise RuntimeError("Запишите более короткое голосовое указание.")
-    claim(owner_id, contact_id, action, sha256(prefix + payload).hexdigest())
-    text = transcribe(payload, audio.type).strip()
+    from neonia_delegation_policy import PILOT_OWNER
+    fingerprint = sha256(prefix + payload).hexdigest()
+    if int(owner_id) == PILOT_OWNER:
+        text = _metered_owner_voice(owner_id, contact_id, f"{action}:{fingerprint}", payload, audio.type)
+    else:
+        claim(owner_id, contact_id, action, fingerprint)
+        text = transcribe(payload, audio.type).strip()
     if not text:
         raise RuntimeError("Не удалось распознать голосовое указание.")
     return text
