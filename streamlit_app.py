@@ -6658,7 +6658,27 @@ def ensure_neona_identity(message, owner_name):
     message = re.sub(r"\s{2,}", " ", message).strip()
     return message
 
-def ask_neona_draft(system_prompt, request, *, model=None, max_output_tokens=None):
+def ask_neona_draft(system_prompt, request, *, model=None, max_output_tokens=None,
+                     owner_id=None, contact_id=0):
+    from neonia_delegation_policy import PILOT_OWNER
+    if str(owner_id) == str(PILOT_OWNER):
+        from neona_inbound_finance import InboundFinance
+        from neona_telegram_dialogs import _extract_openai_text
+        from types import SimpleNamespace
+
+        key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("Выделенный текстовый ключ Неоны недоступен.")
+        finance = InboundFinance(int(owner_id), contact_id, "text", source="director-cabinet")
+        try:
+            payload = finance.request_text(
+                SimpleNamespace(openai_api_key=key), str(model or "gpt-5-mini"),
+                system_prompt, request, max_output=max_output_tokens or 900,
+            )
+        except requests.RequestException as exc:
+            raise RuntimeError("Финансовый журнал или провайдер не подтвердил операцию Неоны.") from exc
+        return _extract_openai_text(payload).strip()
+
     options = {"max_output_tokens": max_output_tokens} if max_output_tokens is not None else {}
     answer = ask_openai(
         system_prompt, request, model=model, project_key_env="NEONA_OPENAI_API_KEY", **options,
@@ -6742,6 +6762,8 @@ def generate_neona_first_message(
     # Never let its quality silently depend on the general gpt-5-mini helper.
     first_model = str(_runtime_secret("NEONA_FIRST_MESSAGE_MODEL") or "gpt-6-astra")
     options = {"max_output_tokens": 700} if single_call else {}
+    if owner_id is not None:
+        options.update(owner_id=owner_id, contact_id=int(contact.get("telegram_id") or 0))
     answer = ask_neona_draft(system_prompt, request, model=first_model, **options)
     if answer.startswith('"') and answer.endswith('"'):
         answer = answer[1:-1].strip()
@@ -6761,7 +6783,7 @@ def generate_neona_first_message(
         "Длину выбирай по смыслу, без лимита символов или предложений. "
         "Не повторяй имя, не придумывай тесты, кейсы, доходы "
         "и компенсационные планы. Не превращай сообщение в рекламный монолог.",
-        request, model=first_model,
+        request, model=first_model, **options,
     )
     result = finalize_neona_first_message(retry.strip('"'), owner_name, contact) if retry else ""
     if result and not neona_first_message_blockers(result, contact):
@@ -10687,10 +10709,18 @@ if telegram_login_valid or remembered_data:
                         st.error("Маркетинговый чат временно недоступен. Ваши прежние данные сохранены.")
 
                 elif selected_agent == "Неона":
-                    from neona_first_message_editor import render_owner_chat
+                    from neona_first_message_editor import render_control_draft, render_owner_chat
                     from marketing_audience_chat import knowledge_for_owner
 
-                    render_owner_chat(int(telegram_id), ask_openai, knowledge_for_owner)
+                    from neonia_delegation_policy import PILOT_OWNER
+
+                    def reply_to_neona_owner(system, prompt, *, project_key_env):
+                        if int(telegram_id) == PILOT_OWNER:
+                            return ask_neona_draft(system, prompt, owner_id=telegram_id)
+                        return ask_openai(system, prompt, project_key_env=project_key_env)
+
+                    render_owner_chat(int(telegram_id), reply_to_neona_owner, knowledge_for_owner)
+                    render_control_draft(int(telegram_id))
 
                     st.caption(
                         "Неона получает только людей, которых выбрал владелец. "
@@ -11319,7 +11349,7 @@ if telegram_login_valid or remembered_data:
                                                         first_name,
                                                         {"approved_audience": portrait["summary"],
                                                          "project_materials_analysis": passport["analysis"]},
-                                                        target, single_call=True,
+                                                        target, single_call=True, owner_id=telegram_id,
                                                     )
                                                     generated = {target_id: {"message": text}}
                                             else:
@@ -12370,7 +12400,10 @@ if telegram_login_valid or remembered_data:
                                                 "Неона читает контекст и формулирует ответ..."
                                             ):
                                                 try:
-                                                    generated = ask_neona_draft(system_prompt, user_prompt)
+                                                    generated = ask_neona_draft(
+                                                        system_prompt, user_prompt,
+                                                        owner_id=telegram_id, contact_id=contact_id,
+                                                    )
                                                     if not generated:
                                                         raise RuntimeError("Неона не сформировала черновик.")
                                                 except RuntimeError as error:
@@ -13345,6 +13378,7 @@ if telegram_login_valid or remembered_data:
                                                 json.dumps({"исходное сообщение": original, "указание владельца": instruction},
                                                            ensure_ascii=False),
                                                 model="gpt-5.4-mini", max_output_tokens=900,
+                                                owner_id=telegram_id, contact_id=contact_id,
                                             )
                                             if not text.strip():
                                                 raise RuntimeError("Неона не вернула изменённый текст.")
@@ -13376,6 +13410,16 @@ if telegram_login_valid or remembered_data:
                                                              "sent_at": receipt["sent_at"], "message_id": receipt["message_id"],
                                                              "kind": "first_message_owner_review"})
                                             st.session_state[sent_log_key] = sent_log
+                                            try:
+                                                from neona_telegram_dialogs import register_confirmed_telegram_touch
+                                                register_confirmed_telegram_touch(
+                                                    telegram_id, contact_id, receipt["message_id"], receipt["sent_at"],
+                                                    {"first_message_sent_at": receipt["sent_at"],
+                                                     "recipient_name": contact.get("name") or "",
+                                                     "activated_by": "agency_w_first_message"},
+                                                )
+                                            except (requests.RequestException, RuntimeError, ValueError):
+                                                st.warning("Telegram подтвердил отправку. Сопровождение Неоной не подключено.")
                                             persist_workspace_if_changed(telegram_id, force=True)
 
                                         try:
@@ -14166,6 +14210,7 @@ if telegram_login_valid or remembered_data:
                                                             telegram_id,
                                                             contact_id,
                                                             baseline_incoming_id=baseline_incoming_id,
+                                                            message_id=send_result["message_id"],
                                                             sent_at=send_result[
                                                                 "sent_at"
                                                             ],
@@ -14379,6 +14424,7 @@ if telegram_login_valid or remembered_data:
                                                                 telegram_id,
                                                                 contact_id,
                                                                 baseline_incoming_id=baseline_incoming_id,
+                                                                message_id=send_result["message_id"],
                                                                 sent_at=send_result[
                                                                     "sent_at"
                                                                 ],

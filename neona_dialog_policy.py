@@ -2123,13 +2123,17 @@ def initialize_dialog_after_first_message(
     *,
     baseline_incoming_id=0,
     sent_at="",
+    message_id=0,
 ):
-    """Жёстко начинает память Неоны только с её первого сообщения.
+    """Bind a verified outgoing message without reopening a closed dialog."""
+    from neonia_delegation_policy import PILOT_OWNER
 
-    Даже если для этого человека раньше уже существовал dialog_state, он
-    полностью заменяется свежим состоянием без relationship_memory. Старую
-    личную переписку владельца Неона не получает и не использует.
-    """
+    if int(owner_id) == PILOT_OWNER and message_id:
+        core.register_confirmed_telegram_touch(
+            owner_id, contact_id, message_id, sent_at,
+            {"first_message_sent_at": sent_at, "activated_by": "agency_w_first_message"},
+        )
+        return
     apply_policy()
     config = core.load_config()
     core._save_dialog_state(

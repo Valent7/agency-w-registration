@@ -171,6 +171,32 @@ def present_story_selection(owner_id, items):
     return sorted(selected.values(), key=lambda item: not bool(item["draft"].get("reply")))[:5]
 
 
+def daily_story_comment_totals(owner_id, now):
+    """Count today's completed drafts and confirmed Telegram sends."""
+    from zoneinfo import ZoneInfo
+    from neona_story_delivery import SEND_TASK
+
+    local_day = now.astimezone(ZoneInfo("Europe/Berlin"))
+    start = local_day.replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = storage._sb_get(TASK_TABLE, {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "task_kind": f"in.({DRAFT_TASK},{SEND_TASK})",
+        "status": "eq.Выполнено",
+        "created_at": f"gte.{start.astimezone(timezone.utc).isoformat()}",
+        "select": "task_kind,result",
+    })
+    prepared = sent = 0
+    for row in rows:
+        result = row.get("result") or {}
+        if row["task_kind"] == DRAFT_TASK:
+            encrypted = result.get("encrypted_draft")
+            if encrypted and str(storage._decrypt_json(encrypted).get("reply") or "").strip():
+                prepared += 1
+        elif int(result.get("message_id") or 0) > 0 and result.get("sent_at"):
+            sent += 1
+    return prepared, sent
+
+
 class StoryPreparationUnavailable(RuntimeError):
     """The owner can see why preparation was blocked before a paid call."""
 

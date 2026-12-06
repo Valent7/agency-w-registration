@@ -923,6 +923,66 @@ def reopen_last_incoming_for_retry(
     return last_id
 
 
+def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at, details):
+    """Advance the Telegram fence while retaining state and existing refusals."""
+    message_id = int(message_id)
+    if message_id <= 0 or not sent_at:
+        raise DialogError("Telegram не подтвердил отправку сообщения.")
+    config = load_config()
+    url = f"{config.supabase_url}/rest/v1/agency_dialog_states"
+    identity = {"owner_telegram_id": int(owner_id), "contact_telegram_id": int(contact_id)}
+    state = _dialog_state(config, owner_id, contact_id)
+    previous = dict((state or {}).get("context") or {})
+    if int(previous.get("confirmed_outbound_id") or 0) >= message_id:
+        return
+    context = {
+        **previous, **details, "channel": "telegram",
+        "confirmed_outbound_id": message_id, "confirmed_outbound_at": sent_at,
+        "first_message_id": message_id, "history_fence_incoming_id": message_id,
+        "pre_activation_history_forbidden": True,
+        "telegram_followup_mode": "closed" if _telegram_followup_closed(state) else "allowed",
+    }
+    payload = {
+        "last_incoming_message_id": max(message_id, int((state or {}).get("last_incoming_message_id") or 0)),
+        "stage": (state or {}).get("stage") or "idle",
+        "greeted": bool((state or {}).get("greeted")),
+        "context": context,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    if state:
+        response = requests.patch(
+            url, headers=_headers(config, "return=representation"),
+            params={**{key: f"eq.{value}" for key, value in identity.items()},
+                    "updated_at": f"eq.{state['updated_at']}"},
+            json=payload, timeout=20,
+        )
+    else:
+        response = requests.post(
+            url, headers=_headers(config, "resolution=ignore-duplicates,return=representation"),
+            json={**identity, **payload}, timeout=20,
+        )
+    response.raise_for_status()
+    if len(response.json()) != 1:
+        raise DialogError("Состояние диалога изменилось. Подключение не подтверждено.")
+
+
+def _telegram_followup_closed(state):
+    state = state or {}
+    context = state.get("context") or {}
+    previous_reply = str(context.get("last_reply_text") or "").casefold()
+    return (
+        state.get("stage") == "contact_closed"
+        or context.get("contact_dialog_closed")
+        or context.get("contact_boundary") in {"do_not_contact", "owner_only"}
+        or context.get("telegram_followup_mode") == "closed"
+        or any(phrase in previous_reply for phrase in (
+            "больше не буду вас беспокоить", "больше не буду вас отвлекать",
+            "не буду больше вас беспокоить", "больше не буду продолжать беседу",
+            "общаться только с самой валентиной",
+        ))
+    )
+
+
 def initialize_dialog_after_first_message(
     owner_id: int,
     contact_id: int,
@@ -966,6 +1026,17 @@ def initialize_dialog_after_story_reply(
     Старую переписку Неона не трогает: baseline_incoming_id фиксирует последний
     входящий до касания, поэтому обрабатывается только следующий новый ответ.
     """
+    from neonia_delegation_policy import PILOT_OWNER
+
+    if int(owner_id) == PILOT_OWNER and story_reply_message_id:
+        register_confirmed_telegram_touch(
+            owner_id, contact_id, story_reply_message_id, sent_at,
+            {"story_id": int(story_id), "story_reply_message_id": int(story_reply_message_id),
+             "story_reply_text": str(story_reply_text or "").strip()[:3000],
+             "story_reply_sent_at": sent_at, "recipient_name": recipient_name,
+             "activated_by": "telegram_story_reply"},
+        )
+        return
     config = load_config()
     _save_dialog_state(
         config,

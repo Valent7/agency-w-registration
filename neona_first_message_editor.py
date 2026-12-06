@@ -90,6 +90,36 @@ def save_wishes(owner_id, text):
     }, prefer="resolution=merge-duplicates,return=representation")
 
 
+def render_control_draft(owner_id):
+    """Show the most recent saved acceptance draft in the existing owner chat."""
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner_id) != PILOT_OWNER:
+        return
+    try:
+        rows = storage._sb_get("agency_dialog_states", {
+            "owner_telegram_id": f"eq.{int(owner_id)}",
+            "context->>telegram_followup_mode": "eq.allowed",
+            "context->inbound_draft_attempts": "not.is.null",
+            "select": "context,stage",
+            "order": "updated_at.desc",
+            "limit": 10,
+        })
+    except (requests.RequestException, RuntimeError):
+        return
+    for row in rows:
+        context = row["context"]
+        if (row.get("stage") == "contact_closed" or context.get("contact_dialog_closed")
+                or context.get("contact_boundary") in {"do_not_contact", "owner_only"}):
+            continue
+        drafts = [(int(event), record["text"]) for event, record in
+                  (context.get("inbound_draft_attempts") or {}).items()
+                  if event.isdecimal() and record.get("status") == "draft" and record.get("text")]
+        if drafts:
+            st.caption("Контрольный ответ Неоны · не отправлен")
+            st.text(max(drafts)[1])
+            return
+
+
 def render_owner_chat(owner_id, ask_openai, knowledge_for_owner):
     st.markdown("### 💬 Чат с Неоной")
     st.caption("Поставьте галочку перед отправкой, если хотите, чтобы Неона постоянно учитывала эти требования.")
@@ -160,12 +190,42 @@ def transcribe_instruction(audio_bytes, mime):
     return str(response.json().get("text") or "").strip()
 
 
+def _metered_owner_voice(owner_id, contact_id, fingerprint, payload, mime):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import wave
+    from neona_inbound_finance import InboundFinance
+
+    with BytesIO(payload) as audio:
+        try:
+            with wave.open(audio, "rb") as wav:
+                seconds = wav.getnframes() / wav.getframerate()
+        except (wave.Error, EOFError, ZeroDivisionError) as exc:
+            raise RuntimeError("Длительность записи не подтверждена.") from exc
+        if not 0 < seconds <= 30:
+            raise RuntimeError("Запишите указание длительностью до 30 секунд.")
+        audio.seek(0)
+        config = SimpleNamespace(
+            openai_api_key=os.getenv("NEONA_OPENAI_API_KEY", "").strip(),
+            transcription_api_key=os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip(),
+        )
+        finance = InboundFinance(owner_id, contact_id, fingerprint, source="director-cabinet-voice")
+        result = finance.request_audio_file(config, "instruction.wav", audio,
+                                            "gpt-4o-mini-transcribe", mime or "audio/wav")
+    return str(result.get("text") or "").strip()
+
+
 def voice_text(owner_id, contact_id, audio, transcribe, *, action, prefix=b""):
     payload = audio.getvalue()
     if not 0 < len(payload) <= 2_500_000:
         raise RuntimeError("Запишите более короткое голосовое указание.")
-    claim(owner_id, contact_id, action, sha256(prefix + payload).hexdigest())
-    text = transcribe(payload, audio.type).strip()
+    from neonia_delegation_policy import PILOT_OWNER
+    fingerprint = sha256(prefix + payload).hexdigest()
+    if int(owner_id) == PILOT_OWNER:
+        text = _metered_owner_voice(owner_id, contact_id, f"{action}:{fingerprint}", payload, audio.type)
+    else:
+        claim(owner_id, contact_id, action, fingerprint)
+        text = transcribe(payload, audio.type).strip()
     if not text:
         raise RuntimeError("Не удалось распознать голосовое указание.")
     return text

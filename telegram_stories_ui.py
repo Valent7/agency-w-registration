@@ -1445,14 +1445,21 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     recommendations = list(result.get("recommendations") or [])
     if pilot_owner:
         from neona_story_delivery import send_story_reply
-        from neona_story_drafts import present_story_selection
+        from neona_story_drafts import daily_story_comment_totals, present_story_selection
         try:
             recommendations = present_story_selection(owner_id, recommendations)
         except Exception as exc:
             st.error(f"Не удалось загрузить комментарии. Тип ошибки: {type(exc).__name__}.")
             return
-        ready_count = sum(bool(item["draft"].get("reply")) for item in recommendations)
-        st.caption(f"Готовые комментарии · {ready_count}/5")
+        found_count = len({(item.get("telegram_id"), item.get("story_id"))
+                           for item in result.get("recommendations", [])})
+        try:
+            prepared_count, sent_count = daily_story_comment_totals(owner_id, datetime.now(UTC))
+        except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError):
+            st.caption("Дневной журнал комментариев временно недоступен.")
+        else:
+            st.caption(f"Сегодня подготовлено · {prepared_count} · Отправлено · {sent_count}")
+        st.caption(f"Найдено в подборке · {found_count} · Осталось для работы · {len(recommendations)}")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
             return
@@ -1525,7 +1532,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                         st.error("Отправка не подтверждена. Повтор из кабинета отключён.")
                     else:
                         st.success("Ответ отправлен.")
-                        if os.getenv("NEONA_STORY_FOLLOWUP_APPROVED_OWNER", "").strip() == str(owner_id):
+                        if pilot_owner:
                             try:
                                 _register_story_reply_for_neona(owner_id, item, receipt=receipt)
                             except Exception:
