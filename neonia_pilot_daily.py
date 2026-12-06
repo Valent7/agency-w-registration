@@ -1,4 +1,4 @@
-"""One scheduled, model-free Neonia cycle confined to the v85 pilot."""
+"""Scheduled Neonia search and budgeted Director Stories preparation."""
 from datetime import datetime, timedelta, timezone
 import argparse
 import json
@@ -307,7 +307,7 @@ def _channel(name, action, day):
 def run_director_morning(now=None):
     """Use the existing durable, once-per-day run journal for Director work."""
     local = (now or datetime.now(timezone.utc)).astimezone(BERLIN)
-    if local.hour != 6 or local.date().isoformat() < "2026-12-06":
+    if local.astimezone(ZoneInfo("Europe/Moscow")).hour != 4 or local.date().isoformat() < "2026-12-07":
         return {"status": "outside_morning_window"}
     from agency_access_control import is_agency_access_revoked
     if is_agency_access_revoked(PILOT_OWNER):
@@ -315,20 +315,27 @@ def run_director_morning(now=None):
     return _channel("director_morning", _director_morning_results, local.date())
 
 
-def _director_morning_results():
+def _director_morning_results(*, prepare_comments=True):
     from neona_story_drafts import run_daily_stories
     from stagirite_center import ensure_weekly_candidates_for_neona
 
     try:
-        partners = ensure_weekly_candidates_for_neona(PILOT_OWNER, force_prepare=True, morning=True)
+        partners = {}
+        # Every pass saves its cursor and cards. Stop on exhaustion or a provider pause.
+        for _ in range(12):
+            partners = ensure_weekly_candidates_for_neona(PILOT_OWNER, force_prepare=True, morning=True)
+            if partners.get("complete") or not partners.get("can_continue"):
+                break
+        else:
+            partners["message"] += " Достигнут предел порций за утренний запуск."
     except Exception as exc:
         partners = {"ok": False, "message": f"Поиск партнёров прерван ({type(exc).__name__})."}
     try:
-        stories = run_daily_stories(PILOT_OWNER)
+        stories = run_daily_stories(PILOT_OWNER, prepare_comments=prepare_comments)
     except Exception as exc:
         stories = {"reason": f"Радар Stories прерван ({type(exc).__name__})."}
     return {
-        "status": "completed" if partners.get("complete") and stories.get("found") == 5 else "partial",
+        "status": "completed" if partners.get("complete") and stories.get("ready") == 5 else "partial",
         "partners": partners, "stories": stories,
     }
 
@@ -338,7 +345,8 @@ def run_director_free_check():
     from agency_access_control import is_agency_access_revoked
     if is_agency_access_revoked(PILOT_OWNER):
         return {"status": "director_access_revoked"}
-    return _channel("director_free_check", _director_morning_results, datetime.now(BERLIN).date())
+    return _channel("director_free_check", lambda: _director_morning_results(prepare_comments=False),
+                    datetime.now(BERLIN).date())
 
 
 if __name__ == "__main__":
