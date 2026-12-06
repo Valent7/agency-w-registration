@@ -350,6 +350,7 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
         "members": len({m.id for m in members if isinstance(m, User)}),
         "publications": len(messages), "public_profiles_read": len(bios), "qualified": evidence_count,
         "suggested": len(cards),
+        "can_continue": bool(members or messages or checkpoint["qualified_pending"]),
         "duplicates": reasons["уже в истории или повтор профиля"], "excluded": dict(reasons),
         "position": {k: v for k, v in checkpoint.items() if k != "qualified_pending"},
         "stop": stop,
@@ -388,7 +389,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         reason = "Восстановлены сохранённые результаты предыдущего прохода."
         return {"ok": True, "source_mode": "chats", "source_chat_id": int(chat_id),
                 "source_signature": source_signature("chats", int(chat_id)), "candidate_ids": staged,
-                "message": reason, "search_diagnostic": {"stop": reason, "restored": len(staged)}}
+                "message": reason, "search_diagnostic": {"stop": reason, "restored": len(staged), "can_continue": True}}
     cards, checkpoints, report = find_candidates(
         owner_id, state, approved_neonia_project_portrait(owner_id), _load_session(owner_id),
         min(desired_count, 5), excluded,
