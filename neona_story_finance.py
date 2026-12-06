@@ -46,6 +46,11 @@ def _rpc(name, owner_id, operation_id, **kwargs):
     return response.json()
 
 
+def reserve_neona(owner_id, operation_id, kind, estimate_cents):
+    return _rpc("marketing_reserve_neona", owner_id, operation_id,
+                p_kind=kind, p_estimate=estimate_cents)
+
+
 def reserve_story(owner_id, operation_id):
     return _rpc("marketing_reserve_story", owner_id, operation_id)
 

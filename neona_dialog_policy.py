@@ -1652,6 +1652,7 @@ def _process_message(
     if (
         str(context_before.get("activated_by") or "") == "telegram_story_reply"
         and not bool(context_before.get("post_activation_memory_started"))
+        and not context_before.get("confirmed_outbound_id")
     ):
         context_before.pop(getattr(memory, "MEMORY_KEY", "relationship_memory"), None)
         # Старая версия могла успеть увести контакт в календарную стадию из-за
@@ -2093,8 +2094,10 @@ async def _story_aware_sync_owner_once(
     дальше без изменения. Это защищает worker от регрессии, когда основной
     Telegram-модуль получает новый keyword-аргумент.
     """
+    from neonia_delegation_policy import PILOT_OWNER
     try:
-        await _refresh_manual_story_warmups(int(owner_id))
+        if int(owner_id) != PILOT_OWNER:
+            await _refresh_manual_story_warmups(int(owner_id))
     except Exception as exc:
         # Ошибка радара не должна останавливать обычные диалоги Неоны.
         print(

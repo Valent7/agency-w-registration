@@ -110,6 +110,13 @@ def _semantic_extract(config: Any, incoming_text: str) -> dict[str, Any]:
 }
 """.strip()
 
+    if getattr(config, "inbound_finance", None) is not None:
+        from neona_telegram_dialogs import _extract_openai_text
+
+        data = config.inbound_finance.request_text(
+            config, "gpt-5-mini", instructions, _clip(incoming_text, 4000), purpose="memory",
+        )
+        return _parse_json_object(_extract_openai_text(data))
     response = requests.post(
         "https://api.openai.com/v1/responses",
         headers={

@@ -1729,6 +1729,10 @@ def _openai_general_reply(
 - Дату, время и формат встречи не выдумывай: календарная ветка согласует их отдельно.
 """.strip()
 
+    if config.inbound_finance is not None:
+        return _extract_openai_text(config.inbound_finance.request_text(
+            config, "gpt-5-mini", instructions, dialog_input,
+        ))
     response = requests.post(
         "https://api.openai.com/v1/responses",
         headers={
@@ -2286,6 +2290,10 @@ async def process_reaction_once(
 ) -> bool:
     """Обрабатывает реакцию человека под исходящим сообщением Неоны."""
 
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner_id) == PILOT_OWNER:
+        return False
+
     config = load_config()
     allowed = _allowed_contacts(config, int(owner_id))
     if int(contact_id) not in allowed:
@@ -2479,8 +2487,13 @@ async def sync_owner_once(
     На первом обнаружении диалога создаёт безопасную точку отсчёта и не
     отвечает на старую переписку. Следующие новые сообщения обрабатывает.
     """
-    config = load_config()
-    allowed = _allowed_contacts(config, int(owner_id))
+    from neonia_delegation_policy import PILOT_OWNER
+    from neona_inbound_draft import followup_allowed, process_telegram_turn
+
+    config = load_config(draft_only=int(owner_id) == PILOT_OWNER)
+    director_route = int(owner_id) == PILOT_OWNER
+    automatic_cutover = telegram_automatic_cutover(owner_id) if director_route else None
+    allowed = _allowed_contacts(config, int(owner_id)) if not director_route or automatic_cutover else {}
     stats = {
         "allowed": len(allowed),
         "initialized": 0,
@@ -2495,7 +2508,7 @@ async def sync_owner_once(
     }
 
     diag_this_run = int(owner_id) not in _NEONA_DIAG_PRINTED_OWNERS
-    if diag_this_run:
+    if diag_this_run and not director_route:
         _NEONA_DIAG_PRINTED_OWNERS.add(int(owner_id))
         allowed_preview = [
             {
@@ -2584,6 +2597,23 @@ async def sync_owner_once(
                         pass
 
             state = _dialog_state(config, int(owner_id), contact_id)
+            if director_route:
+                if not followup_allowed(state, contact_id):
+                    continue
+                lifecycle = partner_lifecycle.get(contact_id) or {}
+                if lifecycle.get("state") in {"registered", "active"}:
+                    continue
+                latest = await client.get_messages(entity, limit=1)
+                if latest and not latest[0].out:
+                    try:
+                        replied = await process_telegram_turn(config, client, entity, state, latest[0], owner_name)
+                    except (requests.RequestException, RuntimeError, DialogError) as exc:
+                        print(f"[NeonaStable] incoming turn stopped: {type(exc).__name__}", flush=True)
+                        stats["errors"] += 1
+                    else:
+                        stats["replied"] += int(replied)
+                        stats["processed"] += int(replied)
+                continue
             all_recent = []
             recent = []
             async for message in client.iter_messages(entity, limit=30):
@@ -4049,7 +4079,7 @@ def _transcribe_audio_with_model(
     path: Path,
     model: str,
 ) -> str:
-    api_key = config.transcription_api_key if config.draft_only else config.openai_api_key
+    api_key = config.transcription_api_key if config.draft_only or config.inbound_finance else config.openai_api_key
     if not api_key or (config.draft_only and not 0 < path.stat().st_size <= 8 * 1024 * 1024):
         raise DialogError("Транскрипция недоступна или превышен лимит файла.")
     mime_type = mimetypes.guess_type(path.name)[0] or "audio/ogg"
@@ -4248,6 +4278,20 @@ def _analyze_video_with_model(
                 }
             )
 
+        if config.inbound_finance is not None:
+            instructions = (
+                "Ты анализатор входящих Telegram-видео для Неоны. "
+                "Дай точный смысловой конспект без рекламы и домыслов."
+            )
+            data = config.inbound_finance.request_text(
+                config, "gpt-5-mini", instructions, [{"role": "user", "content": content}],
+                purpose="video", image_count=len(frames),
+            )
+            summary = _extract_openai_text(data)
+            if not summary:
+                raise DialogError("Не удалось понять смысл видео.")
+            return summary
+
         response = requests.post(
             "https://api.openai.com/v1/responses",
             headers={
@@ -4281,7 +4325,7 @@ async def _incoming_message_text(config: Config, message) -> str:
     if kind == "text":
         return plain_text
 
-    if config.draft_only and kind in {"voice", "audio", "video"}:
+    if (config.draft_only or config.inbound_finance) and kind in {"voice", "audio", "video"}:
         media = getattr(message, "file", None)
         size = getattr(media, "size", None)
         duration = getattr(media, "duration", None)
@@ -4338,6 +4382,19 @@ def telegram_acceptance_owner_id() -> int | None:
     return int(configured) if configured.isdecimal() and int(configured) > 0 else None
 
 
+def telegram_automatic_cutover(owner_id):
+    from neonia_delegation_policy import PILOT_OWNER
+
+    if (int(owner_id) != PILOT_OWNER or telegram_acceptance_owner_id() == int(owner_id)
+            or os.getenv("NEONA_TELEGRAM_AUTO_OWNER_ID", "").strip() != str(owner_id)):
+        return None
+    try:
+        cutover = datetime.fromisoformat(os.getenv("NEONA_TELEGRAM_AUTO_AFTER", ""))
+    except ValueError:
+        return None
+    return cutover.astimezone(UTC) if cutover.tzinfo else None
+
+
 def _owners(config: Config) -> list[tuple[int, str]]:
     response = requests.get(
         f"{config.supabase_url}/rest/v1/telegram_sessions",
@@ -4355,7 +4412,9 @@ def _owners(config: Config) -> list[tuple[int, str]]:
     # Revoked accounts must not run background Neona replies.
     from agency_access_control import is_agency_access_revoked
     acceptance_owner = telegram_acceptance_owner_id()
-    ids = [id_ for id_ in ids if id_ != acceptance_owner and not is_agency_access_revoked(id_)]
+    from neonia_delegation_policy import PILOT_OWNER
+    ids = [id_ for id_ in ids if id_ != acceptance_owner and not is_agency_access_revoked(id_)
+           and (id_ != PILOT_OWNER or telegram_automatic_cutover(id_) is not None)]
     if not ids:
         return []
 

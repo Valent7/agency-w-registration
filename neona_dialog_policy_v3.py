@@ -296,6 +296,9 @@ def _repair_false_legacy_stage(stage: str, context: dict) -> tuple[str, dict]:
 
 def _dialog_instructions(owner_name: str, first_name: str, context: dict, greet: bool) -> str:
     history = legacy._dialog_context_block(context, max_turns=12)
+    recent = str(context.get("recent_dialog_text") or "").strip()
+    if context.get("confirmed_outbound_id") and recent:
+        history += "\nПоследние реплики Telegram:\n" + recent
     forms = _owner_forms(owner_name)
     personality = _personalize_owner_text(_load_personality(), owner_name)
     greeting_rule = (
