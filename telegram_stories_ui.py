@@ -1455,7 +1455,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                            for item in result.get("recommendations", [])})
         try:
             prepared_count, sent_count = daily_story_comment_totals(owner_id, datetime.now(UTC))
-        except (requests.RequestException, ValueError, TypeError, KeyError):
+        except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError):
             st.caption("Дневной журнал комментариев временно недоступен.")
         else:
             st.caption(f"Сегодня подготовлено · {prepared_count} · Отправлено · {sent_count}")
