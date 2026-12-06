@@ -14166,6 +14166,7 @@ if telegram_login_valid or remembered_data:
                                                             telegram_id,
                                                             contact_id,
                                                             baseline_incoming_id=baseline_incoming_id,
+                                                            message_id=send_result["message_id"],
                                                             sent_at=send_result[
                                                                 "sent_at"
                                                             ],
@@ -14379,6 +14380,7 @@ if telegram_login_valid or remembered_data:
                                                                 telegram_id,
                                                                 contact_id,
                                                                 baseline_incoming_id=baseline_incoming_id,
+                                                                message_id=send_result["message_id"],
                                                                 sent_at=send_result[
                                                                     "sent_at"
                                                                 ],
