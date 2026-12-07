@@ -9282,33 +9282,6 @@ if telegram_login_valid or remembered_data:
                     + str(exc)
                 )
 
-            selected_candidates = [
-                candidate
-                for candidate in candidate_results
-                if candidate.get("status") in {
-                    "Выбран владельцем",
-                    "Сообщение подготовлено",
-                    "Сообщение отредактировано",
-                    "Первое сообщение утверждено",
-                    "Отправлено",
-                }
-            ]
-
-            if neonia_progress:
-                st.info(
-                    f"🎯 Очередь: отработано "
-                    f"{int(neonia_progress.get('processed') or 0)} из "
-                    f"{int(neonia_progress.get('total') or 0)} · осталось "
-                    f"{int(neonia_progress.get('remaining') or 0)} · "
-                    f"сегодня {int(neonia_progress.get('today') or 0)}."
-                )
-            else:
-                st.info(
-                    f"🎯 В работе сейчас: {len(selected_candidates)}. "
-                    "После подготовки последовательной очереди здесь появится "
-                    "счётчик: всего / отработано / осталось / сегодня."
-                )
-
             with st.container(border=True):
                 st.markdown("**📅 Встречи**")
                 render_today_meetings_compact(int(telegram_id))
