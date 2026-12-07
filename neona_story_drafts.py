@@ -137,11 +137,37 @@ def _generate(content, text_key, usage):
             "reply": str(value.get("reply") or "").strip()[:700]}
 
 
+def _eligible_story_authors(owner_id, items):
+    from neona_story_delivery import SEND_TASK
+    from neonia_delegation_policy import PILOT_OWNER
+    from stagirite_center import get_all_shown_candidate_ids_for_stagirite
+
+    if int(owner_id) != PILOT_OWNER or not items:
+        return items
+    state, _ = storage._workspace_state(owner_id)
+    excluded = (storage._sent_ids(state) | storage._blocked_ids(state)
+                | set(get_all_shown_candidate_ids_for_stagirite(owner_id)))
+    available = [item for item in items if int(item["telegram_id"]) not in excluded]
+    if not available:
+        return []
+    recipients = ",".join(sorted({str(int(item["telegram_id"])) for item in available}))
+    receipts = storage._sb_get(TASK_TABLE, {
+        "owner_telegram_id": f"eq.{owner_id}",
+        "task_kind": f"eq.{SEND_TASK}",
+        "result->>recipient": f"in.({recipients})",
+        "select": "result",
+    })
+    processed = {int(row["result"]["recipient"]) for row in receipts}
+    return [item for item in available if int(item["telegram_id"]) not in processed]
+
+
+
+
 def _story_set(owner_id, items):
     from neona_story_delivery import reply_state, stored_replies
 
     now = datetime.now(timezone.utc)
-    active = [item for item in items if item.get("expire_date")
+    active = [item for item in _eligible_story_authors(owner_id, items) if item.get("expire_date")
               and datetime.fromisoformat(item["expire_date"]) > now]
     receipts = stored_replies(owner_id, active)
     available = [item for item in active if not reply_state(owner_id, item, receipts)]
@@ -193,6 +219,7 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
         items = (load_story_reply_topics(owner_id) or {}).get("recommendations", [])[:5]
     from neona_story_delivery import reply_state, stored_replies
 
+    items = _eligible_story_authors(owner_id, items)
     receipts = stored_replies(owner_id, items)
     selected = [item for item in items if not reply_state(owner_id, item, receipts)]
     prepared = load_prepared_replies(owner_id, selected)
