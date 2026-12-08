@@ -208,20 +208,22 @@ def _vk_record_discussion(key: str, direction: str, draft: str) -> None:
     st.session_state[history_key] = (history + [("user", direction), ("assistant", draft)])[-12:]
 
 
-def _vk_draft_direction(key: str, label: str) -> str | None:
+def _vk_draft_direction(key: str, label: str, *, transcribe=None) -> str | None:
     _vk_show_discussion(key)
     with st.form(key, clear_on_submit=True):
         direction = st.text_area("Ваше задание Неоне", max_chars=3000)
-        voice = st.audio_input("Или надиктуйте задание")
+        voice = st.audio_input("🎙️ Или надиктуйте задание")
         submitted = st.form_submit_button(label)
     if not submitted:
         return None
     if voice:
-        from content_studio_intent import transcribe_audio
+        if transcribe is None:
+            from content_studio_intent import transcribe_audio
 
-        direction = "\n".join(filter(None, (
-            direction.strip(), transcribe_audio(voice.getvalue(), filename=voice.name),
-        )))
+            spoken = transcribe_audio(voice.getvalue(), filename=voice.name)
+        else:
+            spoken = transcribe(voice)
+        direction = "\n".join(filter(None, (direction.strip(), spoken)))
     return direction.strip()
 
 
@@ -1471,19 +1473,33 @@ def _render_vk_invitation_chat(
     assignment_id: int,
     invitation_text: str,
     ask_openai_fn=None,
+    *,
+    scope: str,
+    editing_key: str,
 ) -> None:
     """Keep candidate-specific drafting in one visible, iterative chat panel."""
     if not assignment_id:
         return
-    draft_key = f"vk_first_draft_{owner_id}_{assignment_id}"
+    form_key = f"vk_{scope}_invitation_{owner_id}_{assignment_id}"
     st.markdown("#### 💬 Чат с Неоной")
     st.caption(
         "Напишите, каким должно быть первое сообщение или что изменить в черновике. "
         "Неона подготовит текст; отправить его собеседнику можно только вручную."
     )
+    if st.session_state.get(editing_key):
+        st.caption("Чтобы включить ручные правки в голосовую переработку, сначала сохраните их.")
+
+    def transcribe(voice):
+        from neona_first_message_editor import transcribe_instruction, voice_text
+
+        return voice_text(
+            owner_id, assignment_id, voice, transcribe_instruction,
+            action="vk_invitation_voice", prefix=invitation_text.encode(),
+        )
+
     try:
-        label = "Подготовить черновик" if not invitation_text else "Изменить черновик"
-        direction = _vk_draft_direction(f"{draft_key}_form", label)
+        label = "Изменить сообщение" if invitation_text else "Подготовить черновик"
+        direction = _vk_draft_direction(form_key, label, transcribe=transcribe)
         if direction is not None:
             instruction = direction.strip()
             if not instruction:
@@ -1501,10 +1517,11 @@ def _render_vk_invitation_chat(
                 direction=instruction,
             )
             _vk_record_discussion(
-                f"{draft_key}_form",
+                form_key,
                 instruction,
                 revised.get("invitation_text") or "",
             )
+            st.session_state[editing_key] = False
             st.rerun()
     except Exception as exc:
         st.error(f"Не удалось подготовить или изменить черновик: {exc}")
@@ -1599,12 +1616,14 @@ def _render_vk_candidate_details(
 
         editing_key = f"vk_editing_message_{owner_id}_{assignment_id}"
         draft_key = f"vk_first_draft_{owner_id}_{assignment_id}"
-        if status in {"reserved", "prepared"} and not item.get("invited_at"):
-            _render_vk_invitation_chat(
-                owner_id, member_code, assignment_id, invitation_text, ask_openai_fn
-            )
         if invitation_text:
             st.markdown("**Черновик Неоны · ещё не отправлен:**")
+        if status in {"reserved", "prepared"} and not item.get("invited_at"):
+            _render_vk_invitation_chat(
+                owner_id, member_code, assignment_id, invitation_text, ask_openai_fn,
+                scope="daily", editing_key=editing_key,
+            )
+        if invitation_text:
 
             if st.session_state.get(editing_key, False):
                 edited_text = st.text_area(
@@ -1857,6 +1876,11 @@ def _render_known_vk_contacts(
             editing_key = f"vk_known_editing_{owner_id}_{assignment_id}"
             if invitation_text:
                 st.markdown("**Черновик Неоны · ещё не отправлен:**")
+                if status in {"reserved", "prepared"} and not item.get("invited_at"):
+                    _render_vk_invitation_chat(
+                        owner_id, member_code, assignment_id, invitation_text, ask_openai_fn,
+                        scope="known", editing_key=editing_key,
+                    )
                 if st.session_state.get(editing_key, False):
                     edited_text = st.text_area(
                         "Отредактируйте сообщение перед отправкой",
