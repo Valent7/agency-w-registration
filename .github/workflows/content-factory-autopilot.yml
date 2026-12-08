@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          python -m pip install -r requirements.txt -r requirements_worker.txt opencv-python-headless==4.12.0.88
+          python -m pip install -r requirements.txt -r requirements_worker.txt opencv-python-headless==4.12.0.88 pytest
           python -m pip check
       - name: Compile application and worker
         run: python -m compileall -q .
