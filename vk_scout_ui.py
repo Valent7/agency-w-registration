@@ -1467,6 +1467,29 @@ def _render_vk_profile_link(item: dict) -> None:
 
 
 
+def _ask_director_vk_invitation(owner_id, assignment_id, system, request):
+    from types import SimpleNamespace
+
+    import requests
+
+    from neona_inbound_finance import InboundFinance
+    from neona_telegram_dialogs import _extract_openai_text
+
+    key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
+    if not key:
+        raise VKScoutError("Выделенный текстовый ключ Неоны недоступен. Черновик сохранён.")
+    finance = InboundFinance(owner_id, assignment_id, "text", source="director-cabinet-vk-draft")
+    try:
+        payload = finance.request_text(
+            SimpleNamespace(openai_api_key=key), "gpt-5-mini", system, request,
+        )
+    except requests.RequestException:
+        raise VKScoutError(
+            "Сервис генерации Неоны временно недоступен. Черновик и задание сохранены."
+        ) from None
+    return _extract_openai_text(payload).strip()
+
+
 def _render_vk_invitation_chat(
     owner_id: int,
     member_code: str,
@@ -1486,6 +1509,15 @@ def _render_vk_invitation_chat(
         "Напишите, каким должно быть первое сообщение или что изменить в черновике. "
         "Неона подготовит текст; отправить его собеседнику можно только вручную."
     )
+    if invitation_text:
+        with st.expander("Как изменить первое сообщение Неоны"):
+            st.markdown(
+                "1. Напишите, что изменить, в поле «Ваше задание Неоне» или запишите голосовое указание.\n"
+                "2. Нажмите «Изменить сообщение» и прочитайте обновлённый черновик.\n"
+                "3. Для ручной правки нажмите «Редактировать», измените текст и нажмите «Сохранить». "
+                "Готовое сообщение отправляется вручную в VK.\n\n"
+                "При сбое задание остаётся в форме. Можно повторить правку или отредактировать текст вручную."
+            )
     if st.session_state.get(editing_key):
         st.caption("Чтобы включить ручные правки в голосовую переработку, сначала сохраните их.")
 
@@ -1523,11 +1555,16 @@ def _render_vk_invitation_chat(
                     "Подготовь первое короткое и доброжелательное сообщение по публичным "
                     "данным профиля. Не предлагай бизнес, регистрацию или покупку."
                 )
+            generate = ask_openai_fn
+            if int(owner_id) == PILOT_OWNER:
+                from functools import partial
+
+                generate = partial(_ask_director_vk_invitation, owner_id, assignment_id)
             revised = prepare_vk_invitation(
                 assignment_id,
                 member_code,
                 owner_id=owner_id,
-                ask_openai_fn=ask_openai_fn,
+                ask_openai_fn=generate,
                 direction=instruction,
             )
             _vk_record_discussion(
