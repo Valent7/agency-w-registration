@@ -7,4 +7,5 @@ pypdf
 openai
 PyJWT[crypto]
 imageio-ffmpeg
+PyMuPDF==1.26.7
 python-docx

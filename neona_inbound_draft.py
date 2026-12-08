@@ -83,7 +83,12 @@ async def prepare_existing_dialog_draft(
     if not text:
         raise core.DialogError("Содержание входящего сообщения не получено.")
 
-    if source == "telegram" and stop_requested(text):
+    if source == "telegram" and text.startswith("[Видео."):
+        context = core._video_cache_put(context, message_id, status="ok", text=text[:3200])
+        claimed = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
+        state = claimed
+
+    if source == "telegram" and not text.startswith("[Видео.") and stop_requested(text):
         save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
         return {"status": "no_reply", "text": ""}
 
@@ -388,7 +393,10 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     text = (await core._incoming_message_text(scoped, message)).strip()
     if not text:
         return False
-    if stop_requested(text):
+    if text.startswith("[Видео."):
+        context = core._video_cache_put(context, message_id, status="ok", text=text[:3200])
+        claimed = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
+    elif stop_requested(text):
         save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
         return False
     if _declines_meeting(text):
