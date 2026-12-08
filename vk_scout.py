@@ -4902,6 +4902,13 @@ neonia_fit_summary — оценка отбора, она сама по себе 
             previous_normalized = re.sub(r"[\W_]+", "", previous.casefold())
             for attempt in range(2):
                 message = str(ask_openai_fn(system, request) or "").strip()
+                if message.startswith((
+                    "Ключ OpenAI не найден", "Ошибка OpenAI:", "OpenAI вернул ошибку",
+                    "Не удалось связаться с ИИ", "Не удалось обработать ответ OpenAI",
+                )):
+                    raise VKScoutError("Сервис Неоны временно недоступен. Прежний черновик сохранён.")
+                if message.startswith("ИИ не сформировал ответ."):
+                    message = ""
                 normalized = re.sub(r"[\W_]+", "", message.casefold())
                 if normalized and normalized != previous_normalized and not re.search(r"https?://", message, re.I):
                     break

@@ -208,9 +208,9 @@ def _vk_record_discussion(key: str, direction: str, draft: str) -> None:
     st.session_state[history_key] = (history + [("user", direction), ("assistant", draft)])[-12:]
 
 
-def _vk_draft_direction(key: str, label: str, *, transcribe=None) -> str | None:
-    _vk_show_discussion(key)
-    with st.form(key, clear_on_submit=True):
+def _vk_draft_direction(key: str, label: str, *, transcribe=None, clear_on_submit=True, discussion_key=None) -> str | None:
+    _vk_show_discussion(discussion_key or key)
+    with st.form(key, clear_on_submit=clear_on_submit, enter_to_submit=False):
         direction = st.text_area("Ваше задание Неоне", max_chars=3000)
         voice = st.audio_input("🎙️ Или надиктуйте задание")
         submitted = st.form_submit_button(label)
@@ -1489,25 +1489,39 @@ def _render_vk_invitation_chat(
     if st.session_state.get(editing_key):
         st.caption("Чтобы включить ручные правки в голосовую переработку, сначала сохраните их.")
 
+    revision_key = form_key + "_revision"
+    input_key = f"{form_key}_{st.session_state.get(revision_key, 0)}"
+    voice_cache_key = input_key + "_transcript"
+
     def transcribe(voice):
+        from hashlib import sha256
         from neona_first_message_editor import transcribe_instruction, voice_text
 
-        return voice_text(
+        fingerprint = sha256(voice.getvalue()).hexdigest()
+        cached = st.session_state.get(voice_cache_key)
+        if cached and cached[0] == fingerprint:
+            return cached[1]
+        spoken = voice_text(
             owner_id, assignment_id, voice, transcribe_instruction,
             action="vk_invitation_voice", prefix=invitation_text.encode(),
         )
+        st.session_state[voice_cache_key] = (fingerprint, spoken)
+        return spoken
 
     try:
         label = "Изменить сообщение" if invitation_text else "Подготовить черновик"
-        direction = _vk_draft_direction(form_key, label, transcribe=transcribe)
+        direction = _vk_draft_direction(
+            input_key, label, transcribe=transcribe, clear_on_submit=False, discussion_key=form_key,
+        )
         if direction is not None:
             instruction = direction.strip()
+            if not instruction and invitation_text:
+                st.warning("Напишите или запишите, что именно изменить в сообщении.")
+                return
             if not instruction:
                 instruction = (
                     "Подготовь первое короткое и доброжелательное сообщение по публичным "
                     "данным профиля. Не предлагай бизнес, регистрацию или покупку."
-                    if not invitation_text
-                    else "Перепиши черновик яснее и естественнее, сохранив его смысл."
                 )
             revised = prepare_vk_invitation(
                 assignment_id,
@@ -1521,6 +1535,8 @@ def _render_vk_invitation_chat(
                 instruction,
                 revised.get("invitation_text") or "",
             )
+            st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
+            st.session_state.pop(voice_cache_key, None)
             st.session_state[editing_key] = False
             st.rerun()
     except Exception as exc:
