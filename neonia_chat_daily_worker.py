@@ -639,12 +639,15 @@ def process(owner_id,session_string,state,storage):
     # Runs only during the user's daytime; at most once per day if 5 delivered.
     if not 6 <= datetime.now(BERLIN).hour < 22:
         return {"owner_id":owner_id,"status":"skip","reason":"outside daily window"}
+    from neona_inbound_draft import excluded_telegram_contacts
+
+    blocked_contacts = excluded_telegram_contacts(owner_id, storage._sb_get)
     task, current=_daily_task_source(storage,owner_id,today)
     if matches_daily_batch(current,mode,chat_id) and len(
         _int_set(current.get("candidate_ids",[])))>=5:
         current_ids = _int_set(current.get("candidate_ids", []))
         saved_cards = [x for x in storage._normalize_candidate_list(state.get("candidates", []))
-                       if int(x["telegram_id"]) in current_ids
+                       if int(x["telegram_id"]) in current_ids - blocked_contacts
                        and int(x.get("source_chat_id") or 0) == chat_id
                        and _recommended_group_candidate(x, strict_network=network_only(owner_id), expanded_version=expanded_version)]
         if len({int(x["telegram_id"]) for x in saved_cards}) >= 5:
@@ -708,7 +711,7 @@ def process(owner_id,session_string,state,storage):
         and progress.get("last_batch_ids")):
         cached=_int_set(progress["last_batch_ids"])
         saved=[x for x in storage._normalize_candidate_list(state.get("candidates",[]))
-               if int(x["telegram_id"]) in cached
+               if int(x["telegram_id"]) in cached - blocked_contacts
                and int(x.get("source_chat_id") or 0)==chat_id]
         saved = [x for x in saved if _recommended_group_candidate(x, strict_network=network_only(owner_id), expanded_version=expanded_version)]
         if saved:
@@ -718,13 +721,13 @@ def process(owner_id,session_string,state,storage):
                         "count":len(saved),"source_chat_id":chat_id}
             # A partial recovered batch must still be topped up, not frozen.
             task,current=_daily_task_source(storage,owner_id,today)
-    excluded=_from_history(state,storage,owner_id)
+    excluded=_from_history(state,storage,owner_id) | blocked_contacts
     # Avoid duplicating any already delivered same-source partial daily set.
     existing_cards=[]
     if matches_daily_batch(current,mode,chat_id):
         have=_int_set(current.get("candidate_ids",[]))
         existing_cards=[x for x in storage._normalize_candidate_list(state.get("candidates",[]))
-                        if int(x["telegram_id"]) in have
+                        if int(x["telegram_id"]) in have - blocked_contacts
                         and int(x.get("source_chat_id") or 0)==chat_id
                         and _recommended_group_candidate(x, strict_network=network_only(owner_id), expanded_version=expanded_version)]
     offset=int((state.get("chat_offsets") or {}).get(str(chat_id)) or 0)

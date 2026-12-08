@@ -2488,7 +2488,10 @@ async def sync_owner_once(
     отвечает на старую переписку. Следующие новые сообщения обрабатывает.
     """
     from neonia_delegation_policy import PILOT_OWNER
-    from neona_inbound_draft import followup_allowed, prepare_telegram_draft, process_telegram_turn
+    from neona_inbound_draft import (
+        followup_allowed, inspect_telegram_boundaries, prepare_telegram_draft,
+        process_telegram_turn,
+    )
 
     config = load_config(draft_only=int(owner_id) == PILOT_OWNER)
     director_route = int(owner_id) == PILOT_OWNER
@@ -2599,6 +2602,12 @@ async def sync_owner_once(
 
             state = _dialog_state(config, int(owner_id), contact_id)
             if director_route:
+                try:
+                    state = await inspect_telegram_boundaries(config, client, entity, state)
+                except (requests.RequestException, RuntimeError, DialogError) as exc:
+                    print(f"[NeonaStable] boundary check failed: {type(exc).__name__}", flush=True)
+                    stats["errors"] += 1
+                    continue
                 if not followup_allowed(state, contact_id):
                     continue
                 lifecycle = partner_lifecycle.get(contact_id) or {}

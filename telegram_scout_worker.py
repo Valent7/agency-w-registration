@@ -1623,6 +1623,9 @@ def process_owner_once(owner_id: int, session_string: str, *, require_delegation
     approved_core = target.get("approved_marketing_core") if target else None
     if not approved_core and network_only(owner_id):
         return {"owner_id": owner_id, "status": "skip", "reason": "Утверждённое маркетинговое ядро для сетевого поиска недоступно"}
+    from neona_inbound_draft import excluded_telegram_contacts
+
+    contact_exclusions = excluded_telegram_contacts(owner_id, _sb_get)
     state, _ = _workspace_state(owner_id)
     expanded_version = target["marketing_passport_version"] if approved_for_owner(owner_id, target) else None
     state = {**state, "delegation_core_version": expanded_version}
@@ -1649,7 +1652,7 @@ def process_owner_once(owner_id: int, session_string: str, *, require_delegation
             saved_cards = {int(x["telegram_id"]): x for x in _normalize_candidate_list(state.get("candidates", []))}
             # Remove only unqualified recommendations from today's feed.
             # Do not delete candidate records, sent history, or dialogues.
-            valid_ids = [cid for cid in current_ids if cid in saved_cards
+            valid_ids = [cid for cid in current_ids if cid in saved_cards and cid not in contact_exclusions
                          and neonia_chat_daily_worker._recommended_group_candidate(saved_cards[cid], strict_network=True, expanded_version=expanded_version)
                          and saved_cards[cid].get("ai_provider_or_expert") is not True]
             if valid_ids != current_ids:
@@ -1677,6 +1680,7 @@ def process_owner_once(owner_id: int, session_string: str, *, require_delegation
         current_batch = _current_batch_info(owner_id)
         current_ids = [
             int(x) for x in (current_batch.get("candidate_ids") or [])
+            if int(x) not in contact_exclusions
         ]
         missing = max(0, DAILY_TARGET - len(current_ids))
         if missing > 0:
@@ -1689,6 +1693,7 @@ def process_owner_once(owner_id: int, session_string: str, *, require_delegation
                     set(current_ids)
                     | _sent_ids(state)
                     | _blocked_ids(state)
+                    | contact_exclusions
                 ),
             )
             if alternate:
@@ -1761,7 +1766,7 @@ def process_owner_once(owner_id: int, session_string: str, *, require_delegation
         return result
 
     sent_ids = _sent_ids(state)
-    blocked_ids = _blocked_ids(state)
+    blocked_ids = _blocked_ids(state) | contact_exclusions
     known_ids = _known_contact_ids(state)
 
     reserve_contacts: list[dict[str, Any]] = []
@@ -1993,8 +1998,8 @@ def process_owner_once(owner_id: int, session_string: str, *, require_delegation
 
     latest_state, _ = _workspace_state(owner_id)
     latest_sent = _sent_ids(latest_state)
-    latest_blocked = _blocked_ids(latest_state)
-    ranked_ids = list(safe_current_today)
+    latest_blocked = _blocked_ids(latest_state) | excluded_telegram_contacts(owner_id, _sb_get)
+    ranked_ids = [cid for cid in safe_current_today if cid not in latest_blocked]
     for item in all_ranked:
         cid = int(item["telegram_id"])
         if cid in latest_sent or cid in latest_blocked or not _qualified_personal_candidate(item):

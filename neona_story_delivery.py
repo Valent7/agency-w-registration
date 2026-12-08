@@ -33,7 +33,7 @@ def reply_state(owner_id, item, stored):
     return stored.get(_filters(owner_id, item)["id"][3:])
 
 
-async def _send(session, api, item, text, random_id):
+async def _send(owner_id, session, api, item, text, random_id):
     client = TelegramClient(
         StringSession(session), *api, receive_updates=False, flood_sleep_threshold=0,
         request_retries=0, connection_retries=0, auto_reconnect=False,
@@ -43,6 +43,9 @@ async def _send(session, api, item, text, random_id):
         peer = await client.get_input_entity(item["username"])
         if not isinstance(peer, InputPeerUser) or peer.user_id != int(item["telegram_id"]):
             raise RuntimeError("Telegram не подтвердил автора Story.")
+        from neona_inbound_draft import check_telegram_outreach_allowed
+
+        check_telegram_outreach_allowed(owner_id, peer.user_id, storage._sb_get)
         result = await client(SendMessageRequest(
             peer=peer, message=text, random_id=random_id, no_webpage=True,
             reply_to=InputReplyToStory(peer=peer, story_id=int(item["story_id"])),
@@ -81,7 +84,7 @@ async def send_story_reply(owner_id, item, text, session, api):
         raise RuntimeError("Ответ уже отправлен или ожидает подтверждения Telegram.")
     encrypted_text = storage._encrypt_json({"text": text})
     try:
-        message_id = await _send(session, api, item, text, random_id)
+        message_id = await _send(owner_id, session, api, item, text, random_id)
     except FloodWaitError as exc:
         _save_telegram_wait(owner_id, exc.seconds)
         raise
