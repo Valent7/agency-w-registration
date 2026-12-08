@@ -13,6 +13,7 @@ from telethon.tl.functions.stories import GetStoriesByIDRequest
 from telethon.tl.types import InputPeerUser, StoryItem
 
 import telegram_scout_worker as storage
+from neona_story_quality import is_ad_only_caption
 from neona_story_finance import account_story, reserve_story as _reserve
 from neonia_pilot_daily import TASK_TABLE, _find_telegram_wait, _save_telegram_wait, load_story_reply_topics
 
@@ -210,6 +211,11 @@ def present_story_selection(owner_id, items):
     for item in available:
         author = item["telegram_id"]
         draft = prepared_reply_for(owner_id, item, prepared)
+        if not draft.get("reply") and (
+            draft.get("outcome") in {"no_comment", "content_unavailable"}
+            or is_ad_only_caption(item.get("caption"))
+        ):
+            continue
         if author not in selected or (draft.get("reply") and not selected[author]["draft"].get("reply")):
             selected[author] = {**item, "draft": draft}
     return sorted(selected.values(), key=lambda item: not bool(item["draft"].get("reply")))[:5]
@@ -275,7 +281,8 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
         if len(ready_authors) >= 5:
             break
         if (operation in prepared or item["telegram_id"] in ready_authors
-                or not item.get("username") or not item.get("expire_date")):
+                or not item.get("username") or not item.get("expire_date")
+                or is_ad_only_caption(item.get("caption"))):
             continue
         if datetime.fromisoformat(item["expire_date"]) <= datetime.now(timezone.utc):
             continue
@@ -373,7 +380,8 @@ def _search_and_prepare_replies(owner_id):
     if batch["next_state"]:
         return "Доступны следующие страницы ленты. Повторное нажатие продолжит с сохранённой позиции."
     if batch["recommendations"]:
-        return "Лента проверена. Для части найденных Stories не удалось подготовить комментарий из доступного содержания."
+        ready = len(working_story_replies(owner_id, items))
+        return f"Лента проверена. Готовых комментариев: {ready} из 5."
     return "Доступная лента проверена. Других ещё не обработанных публичных Stories с подписью пока нет."
 
 
