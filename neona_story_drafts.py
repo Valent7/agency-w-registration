@@ -40,7 +40,13 @@ def load_prepared_replies(owner_id, stories):
         "id": f"in.({ids})", "owner_telegram_id": f"eq.{owner_id}",
         "task_kind": f"eq.{DRAFT_TASK}", "status": "eq.Выполнено", "select": "id,result",
     })
-    return {row["id"]: storage._decrypt_json(row["result"]["encrypted_draft"]) for row in rows}
+    return {
+        row["id"]: {
+            **storage._decrypt_json(row["result"]["encrypted_draft"]),
+            "outcome": row["result"].get("outcome"),
+        }
+        for row in rows
+    }
 
 
 def prepared_reply_for(owner_id, item, prepared):
@@ -137,6 +143,16 @@ def _generate(content, text_key, usage):
             "reply": str(value.get("reply") or "").strip()[:700]}
 
 
+def dismissed_story_ids(history):
+    return {
+        (int(event["telegram_id"]), int(event["story_id"]))
+        for event in history
+        if isinstance(event, dict) and event.get("action") == "dismissed"
+        and str(event.get("telegram_id", "")).isdigit()
+        and str(event.get("story_id", "")).isdigit()
+    }
+
+
 def _eligible_story_authors(owner_id, items):
     from neona_story_delivery import SEND_TASK
     from neonia_delegation_policy import PILOT_OWNER
@@ -147,7 +163,9 @@ def _eligible_story_authors(owner_id, items):
     state, _ = storage._workspace_state(owner_id)
     excluded = (storage._sent_ids(state) | storage._blocked_ids(state)
                 | set(get_all_shown_candidate_ids_for_stagirite(owner_id)))
-    available = [item for item in items if int(item["telegram_id"]) not in excluded]
+    dismissed = dismissed_story_ids(state.get("story_rotation_history", []))
+    available = [item for item in items if int(item["telegram_id"]) not in excluded
+                 and (int(item["telegram_id"]), int(item["story_id"])) not in dismissed]
     if not available:
         return []
     recipients = ",".join(sorted({str(int(item["telegram_id"])) for item in available}))

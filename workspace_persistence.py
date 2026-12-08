@@ -647,6 +647,18 @@ def _merge_search_queue(state, baseline, durable):
             merged[field] = remote
         elif remote != initial and remote != local:
             raise RuntimeError("Очередь уже обновлена в другой вкладке. Обновите кабинет перед поиском.")
+    remote_dismissals = [
+        event for event in durable.get("story_rotation_history", [])
+        if event.get("action") == "dismissed"
+    ]
+    if remote_dismissals:
+        events = {}
+        for event in [*merged.get("story_rotation_history", []), *remote_dismissals]:
+            key = (event.get("telegram_id"), event.get("story_id"), event.get("action"))
+            events.setdefault(key, event)
+        merged["story_rotation_history"] = sorted(
+            events.values(), key=lambda event: str(event.get("at") or ""),
+        )[-2000:]
     return merged
 
 
@@ -987,6 +999,7 @@ def persist_workspace_if_changed(
     keys = get_workspace_state_keys(telegram_id)
     for field in QUEUE_FIELDS:
         st.session_state[keys[field]] = saved[field]
+    st.session_state[keys["story_rotation_history"]] = saved["story_rotation_history"]
     st.session_state[baseline_key] = deepcopy({field: saved[field] for field in QUEUE_FIELDS})
     st.session_state[digest_key] = _state_digest(saved)
     st.session_state[
