@@ -36,8 +36,9 @@ class StoryDeliveryTest(unittest.TestCase):
         peer = InputPeerUser(user_id=456, access_hash=100)
         client = AsyncMock(return_value=UpdateShortSentMessage(id=125, pts=1, pts_count=1, date=self.now))
         client.get_input_entity.return_value = peer
-        with patch.object(delivery, "TelegramClient", return_value=client):
-            self.assertEqual(asyncio.run(delivery._send("", (1, "key"), self.story, "Готовый ответ", 10)), 125)
+        with patch.object(delivery, "TelegramClient", return_value=client), \
+             patch("neona_telegram_contact_boundaries.check_telegram_outreach_allowed"):
+            self.assertEqual(asyncio.run(delivery._send(1, "", (1, "key"), self.story, "Готовый ответ", 10)), 125)
             request = client.await_args.args[0]
             self.assertIsInstance(request.reply_to, InputReplyToStory)
             self.assertEqual(request.reply_to.story_id, 87)
@@ -107,7 +108,9 @@ class StoryDeliveryTest(unittest.TestCase):
                       story_url="https://t.me/second_author/s/87")
         rows = {}
 
-        def read(_table, params):
+        def read(table, params):
+            if table != pilot.TASK_TABLE:
+                return []
             matching = list(rows.values())
             if params.get("task_kind", "").startswith("eq."):
                 matching = [row for row in matching if row["task_kind"] == params["task_kind"][3:]]
@@ -122,6 +125,8 @@ class StoryDeliveryTest(unittest.TestCase):
             f"render_telegram_stories_radar({owner})"
         )
         with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+             patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[]), \
+             patch.object(drafts, "account_story", return_value=nullcontext()), \
              patch.dict(drafts.os.environ, {
             "NEONA_STORY_PREPARE_APPROVED_OWNER": str(owner), "NEONA_OPENAI_API_KEY": "text",
             "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
@@ -148,7 +153,7 @@ class StoryDeliveryTest(unittest.TestCase):
             search.assert_awaited_once()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             self.assertEqual([button.label for button in app.button],
-                             ["Найти 5 Stories", "Отправить комментарий"])
+                             ["Найти 5 Stories", "Удалить", "Отправить комментарий", "Удалить"])
             app.run()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             send.assert_not_awaited()
@@ -163,6 +168,9 @@ class StoryDeliveryTest(unittest.TestCase):
         prepared = {old_id: {"reply": "Отправлено"}, new_id: {"reply": "Готово"}}
 
         with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+             patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[]), \
+             patch.object(drafts.storage, "_workspace_state", return_value=({}, "")), \
+             patch.object(drafts.storage, "_sb_get", return_value=[]), \
              patch.object(drafts, "load_story_reply_topics", return_value={
             "recommendations": [sent], "next_state": "next-page",
         }), patch.object(pilot, "search_story_reply_topics", return_value={
@@ -220,7 +228,7 @@ def test_budget_block_still_saves_and_presents_stories_without_send_controls():
     with patch.object(pilot, "load_story_reply_topics", return_value={"recommendations": [story]}), \
          patch.object(drafts, "_story_set", return_value=([story], {})):
         app.run()
-        assert [button.label for button in app.button] == ["Найти 5 Stories"]
+        assert [button.label for button in app.button] == ["Найти 5 Stories", "Удалить"]
         assert any("Комментарий пока не подготовлен" in item.value for item in app.caption)
 
     with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \

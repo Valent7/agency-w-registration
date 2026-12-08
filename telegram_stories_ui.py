@@ -378,6 +378,18 @@ def _append_story_rotation_event(
         st.session_state[_story_rotation_key(owner_id)] = history[-2000:]
 
 
+def _dismiss_radar_story(owner_id: int, item: dict[str, Any]) -> None:
+    history_key = _story_rotation_key(owner_id)
+    previous = list(_story_rotation_history(owner_id))
+    try:
+        _append_story_rotation_event(owner_id, item, "dismissed")
+        if not persist_workspace_if_changed(owner_id, force=True):
+            raise TelegramStoriesError("Сохранение изменений в кабинете пока недоступно.")
+    except Exception:
+        st.session_state[history_key] = previous
+        raise
+
+
 def _persisted_story_cooldown_authors(owner_id: int) -> set[int]:
     """Cross-check Story authors against durable Agency dialog state.
 
@@ -1443,7 +1455,12 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         return
 
     stories = list(result.get("stories") or [])
-    recommendations = list(result.get("recommendations") or [])
+    from neona_story_drafts import dismissed_story_ids
+    dismissed = dismissed_story_ids(_story_rotation_history(owner_id))
+    recommendations = [
+        item for item in result.get("recommendations") or []
+        if (int(item["telegram_id"]), int(item["story_id"])) not in dismissed
+    ]
     if pilot_owner:
         from neona_story_delivery import send_story_reply
         from neona_story_drafts import daily_story_comment_totals, present_story_selection
@@ -1452,15 +1469,15 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         except Exception as exc:
             st.error(f"Не удалось загрузить комментарии. Тип ошибки: {type(exc).__name__}.")
             return
-        found_count = len({(item.get("telegram_id"), item.get("story_id"))
-                           for item in result.get("recommendations", [])})
         try:
             prepared_count, sent_count = daily_story_comment_totals(owner_id, datetime.now(UTC))
         except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError):
             st.caption("Дневной журнал комментариев временно недоступен.")
         else:
             st.caption(f"Сегодня подготовлено · {prepared_count} · Отправлено · {sent_count}")
-        st.caption(f"Найдено в подборке · {found_count} · Осталось для работы · {len(recommendations)}")
+        with_comments = sum(bool(item["draft"].get("reply")) for item in recommendations)
+        st.caption(f"Stories в работе · {len(recommendations)}/{DAILY_STORY_TARGET} · "
+                   f"С комментариями · {with_comments}")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
             return
@@ -1489,7 +1506,17 @@ def render_telegram_stories_radar(owner_id: int) -> None:
 
         draft = item["draft"] if pilot_owner else {}
         with st.container(border=True):
-            st.markdown(f"#### {name}")
+            heading, actions = st.columns([4, 1])
+            heading.markdown(f"#### {name}")
+            if contact_id > 0 and story_id > 0 and actions.button(
+                "Удалить", key=f"{reply_key}_dismiss", help="Убрать эту Story из радара.",
+            ):
+                try:
+                    _dismiss_radar_story(owner_id, item)
+                except (requests.RequestException, RuntimeError, ValueError):
+                    st.error("Не удалось сохранить удаление. Story осталась в радаре.")
+                else:
+                    st.rerun()
             if username:
                 st.caption(f"@{username}")
             if item.get("preview_b64"):
@@ -1514,7 +1541,10 @@ def render_telegram_stories_radar(owner_id: int) -> None:
 
             if pilot_owner:
                 if not draft.get("reply"):
-                    st.caption("Комментарий пока не подготовлен.")
+                    st.caption({
+                        "no_comment": "Неона обработала Story и оставила её без комментария.",
+                        "content_unavailable": "Содержание Story недоступно для подготовки комментария.",
+                    }.get(draft.get("outcome"), "Комментарий пока не подготовлен."))
                     continue
                 with st.form(f"{reply_key}_send"):
                     reply = st.text_area("Комментарий Неоны", value=draft["reply"],
