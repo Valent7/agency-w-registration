@@ -263,7 +263,18 @@ def _video_memory_context(context: dict[str, Any]) -> str:
 
 def _telegram_contact_blocked(state: dict[str, Any] | None) -> bool:
     context = (state or {}).get("context") or {}
-    return context.get("contact_boundary") == "do_not_contact"
+    return context.get("contact_boundary") == "do_not_contact" or bool(context.get("telegram_owner_paused"))
+
+
+async def _telegram_send_uninterrupted(config, client, entity, owner_id, contact_id, anchor_id):
+    """Suppress a stale reply when Telegram advanced while the reply was prepared."""
+    state = _dialog_state(config, owner_id, contact_id)
+    if _telegram_contact_blocked(state):
+        return False
+    messages = await client.get_messages(entity, limit=1)
+    if not messages or int(messages[0].id) > anchor_id:
+        return False
+    return not _telegram_contact_blocked(_dialog_state(config, owner_id, contact_id))
 
 
 def _emoji_semantic_text(text: str, stage: str) -> str:
@@ -2315,7 +2326,7 @@ async def process_reaction_once(
         return False
 
     state = _dialog_state(config, int(owner_id), int(contact_id))
-    if not isinstance(state, dict):
+    if not isinstance(state, dict) or _telegram_contact_blocked(state):
         return False
 
     context = (
@@ -2421,6 +2432,9 @@ async def process_reaction_once(
         )
         return False
 
+    if _telegram_contact_blocked(_dialog_state(config, int(owner_id), int(contact_id))):
+        return False
+
     if not reply:
         _save_dialog_state(
             config,
@@ -2433,7 +2447,8 @@ async def process_reaction_once(
         )
         return False
 
-    if _telegram_contact_blocked(_dialog_state(config, int(owner_id), int(contact_id))):
+    anchor_id = max(int(reacted_message_id), int(state.get("last_incoming_message_id") or 0))
+    if not await _telegram_send_uninterrupted(config, client, entity, int(owner_id), int(contact_id), anchor_id):
         return False
     sent = await client.send_message(
         entity,
@@ -2618,7 +2633,7 @@ async def sync_owner_once(
                         pass
 
             state = _dialog_state(config, int(owner_id), contact_id)
-            if _telegram_contact_blocked(state):
+            if ((state or {}).get("context") or {}).get("contact_boundary") == "do_not_contact":
                 continue
             if director_route:
                 try:
@@ -2880,6 +2895,7 @@ async def sync_owner_once(
                     "owner_outgoing_fence_at": datetime.now(UTC).isoformat(),
                     "owner_outgoing_scheduling_applied_id": owner_fence_id,
                     "owner_outgoing_text": owner_text[:500],
+                    "telegram_owner_paused": True,
                 }
                 _save_dialog_state(
                     config,
@@ -2890,12 +2906,10 @@ async def sync_owner_once(
                     greeted=bool(state.get("greeted", False)),
                     context=state_context,
                 )
-                state = {
-                    **state,
-                    "last_incoming_message_id": last_id,
-                    "stage": owner_stage,
-                    "context": state_context,
-                }
+                continue
+
+            if _telegram_contact_blocked(state):
+                continue
 
             # Backfill для диалогов, где владелец уже выбрал время ДО установки
             # этой версии. Старый код сохранил owner_outgoing_fence_id, но не
@@ -3319,7 +3333,9 @@ async def sync_owner_once(
                         lifecycle,
                     )
                     try:
-                        if _telegram_contact_blocked(_dialog_state(config, int(owner_id), contact_id)):
+                        if not await _telegram_send_uninterrupted(
+                            config, client, entity, int(owner_id), contact_id, latest_partner_id,
+                        ):
                             continue
                         sent = await client.send_message(
                             entity,
@@ -3732,16 +3748,28 @@ async def sync_owner_once(
                                 "коротко текстом."
                             )
                         notice_id = 0
+                        errors = [
+                            (_voice_cache_get(working_context, mid) or {}).get("error") or ""
+                            for mid in failed_voice_ids
+                        ] + [
+                            (_video_cache_get(working_context, mid) or {}).get("error") or ""
+                            for mid in failed_video_ids
+                        ]
+                        provider_unavailable = any(re.search(r"\b(?:429|50[0234]) (?:Client|Server) Error\b", error)
+                                                   for error in errors)
                         try:
-                            if _telegram_contact_blocked(_dialog_state(config, int(owner_id), contact_id)):
+                            if not await _telegram_send_uninterrupted(
+                                config, client, entity, int(owner_id), contact_id, int(latest.id),
+                            ):
                                 continue
-                            sent_notice = await client.send_message(
-                                entity,
-                                notice,
-                                parse_mode=None,
-                                link_preview=False,
-                            )
-                            notice_id = int(getattr(sent_notice, "id", 0) or 0)
+                            if not provider_unavailable:
+                                sent_notice = await client.send_message(
+                                    entity,
+                                    notice,
+                                    parse_mode=None,
+                                    link_preview=False,
+                                )
+                                notice_id = int(getattr(sent_notice, "id", 0) or 0)
                         except Exception as exc:
                             if _flood_wait_seconds(exc):
                                 raise
@@ -3889,7 +3917,9 @@ async def sync_owner_once(
                         stats["skipped"] = int(stats.get("skipped", 0)) + 1
                         continue
 
-                    if _telegram_contact_blocked(_dialog_state(config, int(owner_id), contact_id)):
+                    if not await _telegram_send_uninterrupted(
+                        config, client, entity, int(owner_id), contact_id, int(latest.id),
+                    ):
                         continue
                     sent = await client.send_message(
                         entity,

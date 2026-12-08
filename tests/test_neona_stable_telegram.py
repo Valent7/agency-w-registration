@@ -133,6 +133,8 @@ def test_owner_reply_suppresses_generation():
 @pytest.mark.parametrize("text", [
     "Стоп!", "Stop.", "Please, stop", "Стоп, пожалуйста.", "Перестаньте мне писать",
     "Прошу не связываться со мной.", "Don't text me again", "Please stop contacting me.",
+    "Не мешай разговаривать!", "Пожалуйста, не мешайте нам общаться.",
+    "Не вмешивайся в наш разговор.",
 ])
 def test_stop_survives_later_messages_and_owner_takeover(text):
     row = state()
@@ -239,3 +241,23 @@ def test_recommendations_exclude_persisted_stops_by_id():
         {"contact_telegram_id": CONTACT + 1, "stage": "idle", "context": {}},
     ]
     assert inbound.excluded_telegram_contacts(PILOT_OWNER, Mock(return_value=rows)) == {CONTACT}
+
+
+def test_legacy_transport_stops_when_owner_writes_during_preparation():
+    client = AsyncMock()
+    client.get_messages.return_value = [event("Я сама отвечу", 23, out=True)]
+    with patch.object(core, "_dialog_state", return_value=state()):
+        assert not asyncio.run(core._telegram_send_uninterrupted(
+            None, client, CONTACT, PILOT_OWNER, CONTACT, 22,
+        ))
+
+
+def test_legacy_transport_rechecks_boundary_after_telegram_read():
+    client = AsyncMock()
+    client.get_messages.return_value = [event(identifier=22)]
+    paused = state()
+    paused["context"]["telegram_owner_paused"] = True
+    with patch.object(core, "_dialog_state", side_effect=[state(), paused]):
+        assert not asyncio.run(core._telegram_send_uninterrupted(
+            None, client, CONTACT, PILOT_OWNER, CONTACT, 22,
+        ))
