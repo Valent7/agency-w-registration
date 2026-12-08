@@ -488,9 +488,10 @@ async def fetch_telegram_story_feed(
     public_captions_only: bool = False,
     max_pages: int = 100,
     start_state: str | None = None,
+    dedicated_session: str | None = None,
 ) -> dict[str, Any]:
     """Берёт следующую партию НОВЫХ активных Stories из всей Telegram-ленты."""
-    session_string = _load_session(int(owner_id))
+    session_string = dedicated_session or _load_session(int(owner_id))
     api_id, api_hash = _api_credentials()
     client = TelegramClient(
         StringSession(session_string), api_id, api_hash,

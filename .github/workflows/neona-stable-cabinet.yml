@@ -1,0 +1,23 @@
+name: Neona STABLE Telegram cabinet regression
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/neona-stable-cabinet-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cabinet-contact-boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements_worker.txt
+      - run: python -m py_compile streamlit_app.py neona_story_delivery.py neonia_pilot_daily.py telegram_stories_ui.py
+      - run: python -m unittest discover -s tests -p test_neona_stable_cabinet.py -v
