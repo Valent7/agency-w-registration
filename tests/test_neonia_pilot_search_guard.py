@@ -25,6 +25,7 @@ class PilotSearchGuardTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"NEONIA_NETWORK_ONLY_OWNERS": "77"})
     @patch("vk_scout_worker._load_target_profiles", new=lambda _: {})
+    @patch.object(telegram_scout_worker, "_sb_get", new=lambda table, params: [])
     def test_telegram_worker_skips_only_strict_pilot(self):
         with patch.object(telegram_scout_worker, "_workspace_state",
                           side_effect=RuntimeError("Legacy path")) as workspace:
