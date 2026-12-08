@@ -1,0 +1,44 @@
+from datetime import datetime, timedelta, timezone
+import unittest
+from unittest.mock import patch
+
+import neona_story_drafts as drafts
+from neona_story_quality import is_ad_only_caption
+
+
+ADVERTISEMENT = "Можно пройти тест драйв, записывайтесь в личку!!"
+
+
+class StoryQualityTests(unittest.TestCase):
+    def test_only_standalone_ads_are_rejected(self):
+        self.assertTrue(is_ad_only_caption(ADVERTISEMENT))
+        self.assertTrue(is_ad_only_caption("Записывайтесь в личку! https://t.me/example"))
+        self.assertFalse(is_ad_only_caption("Сегодня впервые испытала прибор. Записывайтесь в личку!"))
+        self.assertFalse(is_ad_only_caption("В декабре закрыла ранг за неделю."))
+        self.assertFalse(is_ad_only_caption(""))
+
+    def test_known_ad_is_skipped_before_reserving(self):
+        item = {
+            "telegram_id": 88, "story_id": 9, "username": "story_author",
+            "caption": ADVERTISEMENT,
+            "expire_date": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        }
+        with patch.dict(drafts.os.environ, {
+            "NEONA_STORY_PREPARE_APPROVED_OWNER": "7", "NEONA_OPENAI_API_KEY": "test-text",
+            "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "test-audio",
+        }), patch.object(drafts, "_find_telegram_wait"), \
+             patch("neona_story_delivery.stored_replies", return_value={}), \
+             patch.object(drafts, "load_prepared_replies", return_value={}), \
+             patch.object(drafts, "_reserve") as reserve:
+            self.assertEqual(drafts.prepare_selected_replies(7, items=[item]), 0)
+        reserve.assert_not_called()
+
+    def test_empty_completed_reply_does_not_take_a_work_slot(self):
+        items = [{"telegram_id": i, "story_id": 9} for i in range(1, 4)]
+        prepared = {
+            drafts._draft_id(7, items[0]): {"reply": "", "outcome": "no_comment"},
+            drafts._draft_id(7, items[1]): {"reply": "Готовый комментарий", "outcome": "prepared"},
+        }
+        with patch.object(drafts, "_story_set", return_value=(items, prepared)):
+            visible = drafts.present_story_selection(7, items)
+        self.assertEqual([item["telegram_id"] for item in visible], [2, 3])
