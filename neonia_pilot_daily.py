@@ -20,6 +20,17 @@ def _story_task_id(day):
     return str(uuid5(NAMESPACE_URL, f"agency-w:{PILOT_OWNER}:{STORY_TASK}:{day}"))
 
 
+def _exclude_closed_story_authors(owner_id, result):
+    from neona_inbound_draft import excluded_telegram_contacts
+
+    excluded = excluded_telegram_contacts(owner_id, telegram._sb_get)
+    return {
+        **result,
+        **{key: [item for item in result[key] if int(item["telegram_id"]) not in excluded]
+           for key in ("stories", "recommendations", "manual_review") if key in result},
+    }
+
+
 def load_daily_stories(owner_id):
     if owner_id != PILOT_OWNER:
         return None
@@ -28,7 +39,7 @@ def load_daily_stories(owner_id):
         "owner_telegram_id": f"eq.{owner_id}", "task_kind": f"eq.{STORY_TASK}",
         "select": "result", "limit": 1,
     })
-    return rows[0]["result"] if rows else None
+    return _exclude_closed_story_authors(owner_id, rows[0]["result"]) if rows else None
 
 
 STORY_SCAN_TASK = "neonia_story_radar_scan"
@@ -52,7 +63,7 @@ def load_story_reply_topics(owner_id):
             if item.get("expire_date") and datetime.fromisoformat(item["expire_date"]) > now:
                 candidates.setdefault((item["telegram_id"], item["story_id"]), item)
     latest = next((row["result"] for row in rows if row.get("task_kind") == STORY_SCAN_TASK), {})
-    return {**latest, "recommendations": list(candidates.values())}
+    return _exclude_closed_story_authors(owner_id, {**latest, "recommendations": list(candidates.values())})
 
 
 class TelegramSearchPaused(RuntimeError):
@@ -84,6 +95,7 @@ def _save_telegram_wait(owner_id, seconds):
 def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     from telethon.errors import FloodWaitError
     from telegram_stories_ui import TelegramStoriesError, fetch_telegram_story_feed
+    from neona_inbound_draft import excluded_telegram_contacts
     import re
 
     if owner_id != PILOT_OWNER:
@@ -93,6 +105,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     try:
         feed = asyncio.run(asyncio.wait_for(fetch_telegram_story_feed(
             owner_id, limit=500, excluded_story_keys=set(excluded),
+            excluded_author_ids=excluded_telegram_contacts(owner_id, telegram._sb_get),
             public_captions_only=True, max_pages=3, start_state=cursor,
         ), timeout=45))
     except FloodWaitError as exc:
@@ -139,7 +152,10 @@ def _run_daily_stories():
         "owner_telegram_id": f"eq.{PILOT_OWNER}", "task_kind": f"eq.{STORY_TASK}",
         "created_at": f"gte.{then.isoformat()}", "select": "result",
     })
+    from neona_inbound_draft import excluded_telegram_contacts
+
     excluded_authors = _persisted_story_cooldown_authors(PILOT_OWNER)
+    excluded_authors.update(excluded_telegram_contacts(PILOT_OWNER, telegram._sb_get))
     state, _ = telegram._workspace_state(PILOT_OWNER)
     if not state:
         raise RuntimeError("workspace_unreadable")

@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime
 import os
+import re
 
 import requests
 
@@ -82,13 +83,25 @@ async def prepare_existing_dialog_draft(
     if not text:
         raise core.DialogError("Содержание входящего сообщения не получено.")
 
-    policy.apply_policy()
-    reply, _, _, _ = core._process_message(
-        config, owner_id, owner_name, contact_id, first_name, username,
-        text[:4000], message_dt,
-        {**state, "context": {**context, "recent_dialog_text": recent_text}} if recent_text else state,
-    )
-    draft = core._sanitize_outbound_reply(reply)
+    if source == "telegram" and stop_requested(text):
+        save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
+        return {"status": "no_reply", "text": ""}
+
+    if source == "telegram" and _declines_meeting(text):
+        draft = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
+    else:
+        policy.apply_policy()
+        reply, stage, _, updated = core._process_message(
+            config, owner_id, owner_name, contact_id, first_name, username,
+            text[:4000], message_dt,
+            {**state, "context": {**context, "recent_dialog_text": recent_text}} if recent_text else state,
+        )
+        draft = core._sanitize_outbound_reply(reply)
+        if source == "telegram":
+            if stage == "contact_closed" or updated.get("contact_dialog_closed"):
+                save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
+                return {"status": "no_reply", "text": ""}
+            draft = _communication_reply(draft, text, context, stage)
     attempts[event] = {"status": "draft" if draft else "no_reply", "text": draft}
     _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
     return attempts[event]
@@ -119,6 +132,7 @@ async def prepare_telegram_draft(
         return await core._incoming_message_text(scoped_config, message)
 
     state = core._dialog_state(config, owner_id, contact_id)
+    state = await inspect_telegram_boundaries(config, client, contact_id, state)
     if not followup_allowed(state, contact_id):
         raise core.DialogError("Сопровождение этого диалога не разрешено.")
     recent = await _recent_context(client, contact_id, state, message_id)
@@ -143,23 +157,199 @@ async def _recent_context(client, entity, state, message_id):
     )
 
 
-def followup_allowed(state, contact_id):
+def stop_requested(text):
+    value = core._normalize_intent_text(text).replace("’", "'")
+    if re.fullmatch(r"(?:пожалуйста[, ]+|please[, ]+)?(?:стоп|stop)[!.,… ]*(?:пожалуйста|please)?[!.,… ]*", value):
+        return True
+    return bool(re.search(
+        r"\b(?:не (?:пиши(?:те)?|звони(?:те)?|связывайтесь со мной|присылайте мне сообщения)"
+        r"|больше не (?:нужно|надо) (?:мне )?писать|(?:прекрати(?:те)?|останови(?:те)?) (?:эту )?переписку"
+        r"|(?:прекрати(?:те)?|перестань(?:те)?) (?:мне писать|писать мне)"
+        r"|остав(?:ь|ьте) меня в покое|отстан(?:ь|ьте)|не хочу (?:с вами |с тобой )?общаться"
+        r"|не беспокой(?:те)? меня|не надо (?:мне )?писать|не нужно (?:мне )?писать"
+        r"|(?:прошу|пожалуйста)[, ]+не (?:писать|связываться со мной)"
+        r"|давайте (?:закончим|прекратим) (?:эту )?(?:переписку|общение)"
+        r"|(?:don't|do not|never) (?:message|text|contact|write to) me"
+        r"|stop (?:messaging|texting|contacting|writing to) me|leave me alone|unsubscribe me)\b",
+        value,
+    ))
+
+
+def contact_excluded(state, contact_id):
     context = (state or {}).get("context") or {}
     excluded = {item.strip() for item in os.getenv("NEONA_TELEGRAM_EXCLUDED_CONTACT_IDS", "").split(",")}
     previous_reply = str(context.get("last_reply_text") or "").casefold()
     return (
-        str(contact_id) not in excluded
-        and not any(phrase in previous_reply for phrase in (
+        str(contact_id) in excluded
+        or (state or {}).get("stage") == "contact_closed"
+        or context.get("contact_dialog_closed")
+        or context.get("contact_boundary") in {"do_not_contact", "owner_only"}
+        or any(phrase in previous_reply for phrase in (
             "больше не буду вас беспокоить", "больше не буду вас отвлекать",
             "не буду больше вас беспокоить", "больше не буду продолжать беседу",
             "общаться только с самой валентиной",
         ))
+    )
+
+
+async def inspect_telegram_boundaries(config, client, entity, state, *, after_id=None):
+    """Check all newly visible messages, including turns hidden by newer replies."""
+    if not state:
+        return state
+    context = dict(state.get("context") or {})
+    contact_id = int(state["contact_telegram_id"])
+    if (state.get("stage") == "contact_closed"
+            or context.get("contact_boundary") == "do_not_contact"):
+        return state
+    activation = int(context.get("confirmed_outbound_id") or 0)
+    if context.get("channel") != "telegram" or not activation:
+        return state
+
+    known_outgoing = {activation, int(context.get("last_reply_id") or 0)}
+    known_outgoing.update(
+        int(attempt.get("reply_id") or 0)
+        for attempt in (context.get("inbound_draft_attempts") or {}).values()
+    )
+    owner_fence = int(context.get("owner_outgoing_fence_id") or 0)
+    cursor = int(context.get("telegram_boundary_checked_id") or activation)
+    lower_bound = min(cursor, int(after_id)) if after_id is not None else cursor
+    latest_id = cursor
+    stop_id = 0
+    async for message in client.iter_messages(entity, min_id=lower_bound):
+        message_id = int(message.id)
+        latest_id = max(latest_id, message_id)
+        if not message.is_private:
+            continue
+        if message.out and message_id not in known_outgoing:
+            owner_fence = max(owner_fence, message_id)
+        if (not message.out and message.sender_id == contact_id
+                and stop_requested(message.message)):
+            stop_id = max(stop_id, message_id)
+
+    if stop_id:
+        return save_stop(config, state, context, stop_id)
+    if owner_fence > int(context.get("telegram_owner_resume_id") or activation):
+        context["telegram_owner_paused"] = True
+        context["owner_outgoing_fence_id"] = owner_fence
+    if latest_id > cursor:
+        context["telegram_boundary_checked_id"] = latest_id
+    if context != state["context"]:
+        return _save_attempt(config, state, context)
+    return state
+
+
+def save_stop(config, state, context, message_id):
+    return _save_attempt(config, state, {
+        **context, "contact_dialog_closed": True, "contact_boundary": "do_not_contact",
+        "contact_dialog_closed_reason": "explicit_stop", "contact_stop_message_id": message_id,
+    }, stage="contact_closed", last_incoming_message_id=max(
+        message_id, int(state.get("last_incoming_message_id") or 0),
+    ))
+
+
+def _declines_meeting(text):
+    value = core._normalize_intent_text(text).replace("’", "'")
+    return bool(re.fullmatch(
+        r"(?:нет(?:[, ]+спасибо)?|не интересно|мне неинтересно|мне это не интересно|"
+        r"мне это не подходит|мне не подходит|не заинтересован[а]?|no[, ]+thanks|"
+        r"not interested|i(?: am|'m) not interested)[.!, ]*",
+        value,
+    ) or re.search(r"\b(?:не хочу (?:встречаться|созваниваться)|"
+                   r"(?:не хочу|не нужна|не нужна мне) встреч[ау]|"
+                   r"not interested in (?:a |the )?(?:meeting|call))\b", value))
+
+
+def _communication_reply(reply, text, context, stage):
+    previous = core._normalize_intent_text(context.get("last_reply_text"))
+    value = core._normalize_intent_text(reply)
+    sent_texts = [previous] + [
+        core._normalize_intent_text(attempt.get("text"))
+        for attempt in (context.get("inbound_draft_attempts") or {}).values()
+        if attempt.get("status") in {"sent", "sending"}
+    ]
+    if value in sent_texts:
+        return ""
+    if stage not in {"idle", "awaiting_meeting_consent", "invited_to_meeting"}:
+        return reply
+    if not _is_meeting_offer(value):
+        return reply
+    if (context.get("telegram_meeting_declined") or context.get("telegram_meeting_offered")
+            or any(_is_meeting_offer(item) for item in sent_texts)):
+        return ""
+    return reply if re.search(
+        r"\b(?:интересно|интересует|хочу узнать|готов[аы]?|давайте|"
+        r"как записаться|можно встретиться|interested|tell me more|let's meet)\b",
+        core._normalize_intent_text(text),
+    ) else ""
+
+
+def _is_meeting_offer(value):
+    return bool(re.search(
+        r"\b(?:встретиться|созвониться|встреч[ауеи]|созвон|звонок|zoom|meeting|call)\b",
+        value,
+    ) and (re.search(
+        r"\b(?:предлагаю|приглашаю|давайте|можем|можно|хотите|удобно|"
+        r"записаться|предложить|согласовать|согласуем|назначим|let's|shall we|would you|schedule|book)\b",
+        value,
+    ) or "?" in value))
+
+
+def check_telegram_outreach_allowed(owner_id, contact_id, get_rows):
+    rows = get_rows("agency_dialog_states", {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "contact_telegram_id": f"eq.{int(contact_id)}",
+        "select": "stage,context", "limit": 1,
+    })
+    if contact_excluded(rows[0] if rows else None, contact_id):
+        raise core.DialogError("Собеседник исключён из сообщений Агентства W.")
+
+
+def excluded_telegram_contacts(owner_id, get_rows):
+    """Reuse the scoped dialog registry when selecting new Telegram contacts."""
+    excluded = {int(value) for item in os.getenv("NEONA_TELEGRAM_EXCLUDED_CONTACT_IDS", "").split(",")
+                if (value := item.strip()).isdecimal()}
+    last_id = 0
+    while True:
+        rows = get_rows("agency_dialog_states", {
+            "owner_telegram_id": f"eq.{int(owner_id)}",
+            "contact_telegram_id": f"gt.{last_id}",
+            "order": "contact_telegram_id.asc", "limit": 200,
+            "select": "contact_telegram_id,stage,context",
+        })
+        for row in rows:
+            contact_id = int(row["contact_telegram_id"])
+            if contact_excluded(row, contact_id):
+                excluded.add(contact_id)
+            last_id = contact_id
+        if len(rows) < 200:
+            return excluded
+
+
+async def resume_telegram_dialog(config, client, owner_id, contact_id):
+    """Explicit owner action. Advance the baseline without processing the backlog."""
+    me = await client.get_me()
+    if not me or int(me.id) != int(owner_id):
+        raise core.DialogError("Сессия Telegram не принадлежит кабинету.")
+    state = core._dialog_state(config, owner_id, contact_id)
+    state = await inspect_telegram_boundaries(config, client, contact_id, state)
+    context = dict(state.get("context") or {})
+    if (contact_excluded(state, contact_id) or not context.get("telegram_owner_paused")
+            or context.get("telegram_followup_mode") != "allowed"):
+        raise core.DialogError("Возобновление этого диалога недоступно.")
+    baseline = int(context["telegram_boundary_checked_id"])
+    _save_attempt(config, state, {
+        **context, "telegram_owner_paused": False, "telegram_owner_resume_id": baseline,
+    }, last_incoming_message_id=max(baseline, int(state.get("last_incoming_message_id") or 0)))
+
+
+def followup_allowed(state, contact_id):
+    context = (state or {}).get("context") or {}
+    return (
+        not contact_excluded(state, contact_id)
+        and not context.get("telegram_owner_paused")
         and context.get("channel") == "telegram"
         and context.get("telegram_followup_mode") == "allowed"
         and int(context.get("confirmed_outbound_id") or 0) > 0
-        and state.get("stage") != "contact_closed"
-        and not context.get("contact_dialog_closed")
-        and context.get("contact_boundary") not in {"do_not_contact", "owner_only"}
     )
 
 
@@ -172,6 +362,7 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
 
     contact_id = int(entity.id)
     owner_id = int(state["owner_telegram_id"])
+    state = await inspect_telegram_boundaries(config, client, entity, state)
     if not followup_allowed(state, contact_id):
         return False
     context = dict(state["context"])
@@ -197,12 +388,25 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     text = (await core._incoming_message_text(scoped, message)).strip()
     if not text:
         return False
-    name = core._first_name(entity, str(context.get("recipient_name") or ""))
-    reply, stage, greeted, updated = core._process_message(
-        scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
-        text[:4000], message.date, {**state, "context": context},
-    )
-    reply = core._sanitize_outbound_reply(reply)
+    if stop_requested(text):
+        save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
+        return False
+    if _declines_meeting(text):
+        reply = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
+        stage, greeted = "idle", bool(state.get("greeted"))
+        updated = {**context, "telegram_meeting_declined": True}
+    else:
+        name = core._first_name(entity, str(context.get("recipient_name") or ""))
+        reply, stage, greeted, updated = core._process_message(
+            scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
+            text[:4000], message.date, {**state, "context": context},
+        )
+        if stage == "contact_closed" or updated.get("contact_dialog_closed"):
+            save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
+            return False
+        reply = _communication_reply(core._sanitize_outbound_reply(reply), text, context, stage)
+        if not reply and stage in {"awaiting_meeting_consent", "invited_to_meeting"}:
+            stage, greeted, updated = state.get("stage", "idle"), bool(state.get("greeted")), context
     if not reply:
         attempts[event] = {"status": "no_reply"}
         _save_attempt(config, claimed, {**context, **updated, "inbound_draft_attempts": attempts},
@@ -212,6 +416,8 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     attempts[event] = {"status": "ready", "text": reply}
     prepared = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
     if not await _latest_is(client, entity, message_id):
+        latest_state = core._dialog_state(config, owner_id, contact_id)
+        await inspect_telegram_boundaries(config, client, entity, latest_state, after_id=message_id)
         return False
     current = core._dialog_state(config, owner_id, contact_id)
     if not followup_allowed(current, contact_id) or current.get("updated_at") != prepared["updated_at"]:
@@ -220,6 +426,13 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     sending = _save_attempt(config, prepared, {**context, "inbound_draft_attempts": attempts})
     peer = await client.get_input_entity(entity)
     if not await _latest_is(client, entity, message_id):
+        latest_state = core._dialog_state(config, owner_id, contact_id)
+        await inspect_telegram_boundaries(config, client, entity, latest_state, after_id=message_id)
+        return False
+    latest_state = core._dialog_state(config, owner_id, contact_id)
+    if (not followup_allowed(latest_state, contact_id)
+            or latest_state["updated_at"] != sending["updated_at"]
+            or core.telegram_automatic_cutover(owner_id) != cutover):
         return False
     random_id = randbits(63)
     receipt = await client(SendMessageRequest(
@@ -235,14 +448,17 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     _save_attempt(config, sending, {
         **context, **updated, "inbound_draft_attempts": attempts,
         "last_reply_id": reply_id, "last_reply_text": reply, "last_reply_verified": True,
+        "telegram_meeting_offered": bool(context.get("telegram_meeting_offered")
+                                         or _is_meeting_offer(core._normalize_intent_text(reply))),
     }, stage=stage, greeted=greeted, last_incoming_message_id=message_id)
     return True
 
 
 async def _run_telegram_acceptance(args):
     from agency_access_control import is_agency_access_revoked
+    from neonia_delegation_policy import PILOT_OWNER
 
-    owner_id = core.telegram_acceptance_owner_id()
+    owner_id = PILOT_OWNER if args.resume_owner_control else core.telegram_acceptance_owner_id()
     if owner_id is None or is_agency_access_revoked(owner_id):
         raise core.DialogError("Контрольный кабинет Telegram не настроен.")
     config = core.load_config(draft_only=True)
@@ -257,6 +473,9 @@ async def _run_telegram_acceptance(args):
         await client.connect()
         if not await client.is_user_authorized():
             raise core.DialogError("Сохранённая авторизация Telegram недоступна.")
+        if args.resume_owner_control:
+            await resume_telegram_dialog(config, client, owner_id, args.contact_id)
+            return {"status": "resumed"}
         return await prepare_telegram_draft(
             config, client, owner_id=owner_id, owner_name=args.owner_name,
             contact_id=args.contact_id, message_id=args.message_id, expected_kind=args.kind,
@@ -270,16 +489,20 @@ if __name__ == "__main__":
     import asyncio
 
     parser = argparse.ArgumentParser(description="Prepare one Telegram draft without delivery.")
-    parser.add_argument("--owner-name", required=True)
+    parser.add_argument("--owner-name")
     parser.add_argument("--contact-id", type=int, required=True)
-    parser.add_argument("--message-id", type=int, required=True)
-    parser.add_argument("--kind", choices=("text", "voice", "video"), required=True)
+    parser.add_argument("--message-id", type=int)
+    parser.add_argument("--kind", choices=("text", "voice", "video"))
+    parser.add_argument("--resume-owner-control", action="store_true")
+    args = parser.parse_args()
+    if not args.resume_owner_control and not (args.owner_name and args.message_id and args.kind):
+        parser.error("Draft preparation needs --owner-name, --message-id and --kind.")
     try:
-        result = asyncio.run(_run_telegram_acceptance(parser.parse_args()))
+        result = asyncio.run(_run_telegram_acceptance(args))
     except Exception as exc:
         wait = core._flood_wait_seconds(exc)
         if wait:
             raise SystemExit(f"FloodWait: {wait} seconds") from None
         raise SystemExit(f"Acceptance failed: {type(exc).__name__}") from None
-    print(f"Draft status: {result['status']}")
-    raise SystemExit(0 if result["status"] == "draft" else 1)
+    print(f"Telegram status: {result['status']}")
+    raise SystemExit(0 if result["status"] in {"draft", "resumed"} else 1)

@@ -20,6 +20,15 @@ def event(message="да", identifier=22, *, out=False):
                            is_private=True, sender_id=CONTACT)
 
 
+def add_history(client, messages):
+    async def iter_messages(entity, *, min_id):
+        for message in reversed(messages):
+            if message.id > min_id:
+                yield message
+
+    client.iter_messages = iter_messages
+
+
 def state():
     return {"owner_telegram_id": PILOT_OWNER, "contact_telegram_id": CONTACT,
             "updated_at": "base", "last_incoming_message_id": 20, "stage": "idle",
@@ -66,6 +75,8 @@ def test_worker_uses_dedicated_finance_persists_context_and_never_retries(kind, 
     outgoing = event("Приглашаю на эфир", 20, out=True)
     entity = SimpleNamespace(id=CONTACT, first_name="Татьяна", username="")
     client = AsyncMock()
+    add_history(client, [outgoing, incoming])
+
     async def get_messages(peer, **kwargs):
         return [outgoing, incoming] if "min_id" in kwargs else [incoming]
     client.get_messages.side_effect = get_messages
@@ -107,6 +118,7 @@ def test_worker_uses_dedicated_finance_persists_context_and_never_retries(kind, 
 def test_owner_reply_suppresses_generation():
     incoming = event()
     client = AsyncMock()
+    add_history(client, [])
     client.get_messages.return_value = [event("Ответ владельца", 23, out=True)]
     with patch.object(core, "telegram_automatic_cutover", return_value=NOW), \
          patch.object(core, "_incoming_message_text") as read, \
@@ -116,3 +128,114 @@ def test_owner_reply_suppresses_generation():
         ))
     read.assert_not_called()
     save.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [
+    "Стоп!", "Stop.", "Please, stop", "Стоп, пожалуйста.", "Перестаньте мне писать",
+    "Прошу не связываться со мной.", "Don't text me again", "Please stop contacting me.",
+])
+def test_stop_survives_later_messages_and_owner_takeover(text):
+    row = state()
+    client = AsyncMock()
+    add_history(client, [
+        event(text, 21), event("Ответ владельца", 22, out=True),
+        event("Более позднее сообщение", 23),
+    ])
+
+    def save(config, previous, context, **progress):
+        return {**previous, **progress, "context": context}
+
+    with patch.object(inbound, "_save_attempt", side_effect=save):
+        result = asyncio.run(inbound.inspect_telegram_boundaries(None, client, CONTACT, row))
+    assert result["stage"] == "contact_closed"
+    assert result["context"]["contact_stop_message_id"] == 21
+    assert inbound.contact_excluded(result, CONTACT)
+    client.assert_not_awaited()
+
+
+@pytest.mark.parametrize("text", ["Stop by tomorrow", "На этом стоп-кадре", "Не могу встретиться завтра"])
+def test_other_topics_are_not_contact_opt_out(text):
+    assert not inbound.stop_requested(text)
+
+
+def test_owner_pause_survives_later_inbound_and_resume_requires_owner():
+    row = state()
+    client = AsyncMock()
+    add_history(client, [event("Ручной ответ", 21, out=True), event("Спасибо", 22)])
+    client.get_me.return_value = SimpleNamespace(id=PILOT_OWNER)
+    row["context"]["inbound_draft_attempts"] = {"20": {"reply_id": 21}}
+    with patch.object(inbound, "_save_attempt", side_effect=lambda c, s, ctx, **p: {
+        **s, **p, "context": ctx,
+    }):
+        known = asyncio.run(inbound.inspect_telegram_boundaries(None, client, CONTACT, row))
+    assert inbound.followup_allowed(known, CONTACT)
+    del row["context"]["inbound_draft_attempts"]
+    with patch.object(inbound, "_save_attempt", side_effect=lambda c, s, ctx, **p: {
+        **s, **p, "context": ctx,
+    }) as save:
+        paused = asyncio.run(inbound.inspect_telegram_boundaries(None, client, CONTACT, row))
+        assert not inbound.followup_allowed(paused, CONTACT)
+        with patch.object(core, "_dialog_state", return_value=paused):
+            asyncio.run(inbound.resume_telegram_dialog(None, client, PILOT_OWNER, CONTACT))
+            assert save.call_args.kwargs["last_incoming_message_id"] == 22
+            assert not save.call_args.args[2]["telegram_owner_paused"]
+            add_history(client, [event("Stop", 24)])
+            with pytest.raises(core.DialogError):
+                asyncio.run(inbound.resume_telegram_dialog(None, client, PILOT_OWNER, CONTACT))
+
+
+def test_opt_out_after_preparation_blocks_transport(monkeypatch):
+    row = state()
+    incoming = event("Расскажите подробнее")
+    client = AsyncMock()
+    add_history(client, [incoming])
+    client.get_messages.return_value = [incoming]
+
+    def save(config, previous, context, **progress):
+        row.update(progress, context=context, updated_at=str(save_mock.call_count))
+        return dict(row)
+
+    async def resolve(entity):
+        row["context"] = {**row["context"], "contact_boundary": "do_not_contact"}
+        row["updated_at"] = "opt-out"
+        return entity
+
+    client.get_input_entity.side_effect = resolve
+    save_mock = Mock(side_effect=save)
+    monkeypatch.setenv("NEONA_OPENAI_API_KEY", "isolated-key")
+    config = core.Config("url", "secret", "fernet", 1, "hash", "shared-key")
+    with patch.object(core, "telegram_automatic_cutover", return_value=NOW), \
+         patch.object(core, "_incoming_message_text", return_value=incoming.message), \
+         patch.object(core, "_process_message", return_value=("Конечно.", "idle", True, {})), \
+         patch.object(core, "_dialog_state", side_effect=lambda *a: dict(row)), \
+         patch.object(inbound, "_save_attempt", save_mock):
+        assert not asyncio.run(inbound.process_telegram_turn(
+            config, client, SimpleNamespace(id=CONTACT), dict(row), incoming, "Owner",
+        ))
+    client.assert_not_awaited()
+
+
+def test_repeat_invitation_and_reply_loop_are_suppressed():
+    first = "Хотите встретиться с директором?"
+    second = "Давайте согласуем встречу с директором?"
+    assert inbound._communication_reply(first, "Мне интересно", {}, "awaiting_meeting_consent") == first
+    assert inbound._communication_reply(first, "Спасибо", {}, "awaiting_meeting_consent") == ""
+    assert inbound._communication_reply(second, "Мне интересно", {
+        "inbound_draft_attempts": {"21": {"text": first, "status": "sent"}},
+    }, "awaiting_meeting_consent") == ""
+    assert inbound._communication_reply("Спасибо.", "Понятно", {
+        "last_reply_text": "Спасибо.",
+    }, "idle") == ""
+    assert inbound._declines_meeting("Нет, спасибо.")
+    assert inbound._communication_reply("Вам удобно в 11:00?", "Да", {
+        "telegram_meeting_offered": True,
+    }, "awaiting_slot_choice") == "Вам удобно в 11:00?"
+
+
+def test_recommendations_exclude_persisted_stops_by_id():
+    rows = [
+        {"contact_telegram_id": CONTACT, "stage": "contact_closed",
+         "context": {"contact_boundary": "do_not_contact"}},
+        {"contact_telegram_id": CONTACT + 1, "stage": "idle", "context": {}},
+    ]
+    assert inbound.excluded_telegram_contacts(PILOT_OWNER, Mock(return_value=rows)) == {CONTACT}

@@ -3134,6 +3134,13 @@ async def _resolve_first_outreach_entity(
     )
 
 
+def _check_telegram_outreach_allowed(owner_telegram_id, recipient_telegram_id):
+    from neona_inbound_draft import check_telegram_outreach_allowed
+    from telegram_scout_worker import _sb_get
+
+    check_telegram_outreach_allowed(owner_telegram_id, recipient_telegram_id, _sb_get)
+
+
 async def send_telegram_first_message(
     owner_telegram_id,
     recipient_telegram_id,
@@ -3206,6 +3213,7 @@ async def send_telegram_first_message(
         except Exception:
             baseline_incoming_message_id = 0
 
+        _check_telegram_outreach_allowed(owner_telegram_id, recipient_telegram_id)
         sent_message = await client.send_message(
             entity,
             message,
@@ -3304,6 +3312,7 @@ async def send_telegram_first_video(
         file_obj = BytesIO(video_bytes)
         file_obj.name = "neona.mp4"
 
+        _check_telegram_outreach_allowed(owner_telegram_id, recipient_telegram_id)
         sent_message = await client.send_file(
             entity,
             file_obj,
