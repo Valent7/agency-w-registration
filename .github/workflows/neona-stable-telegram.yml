@@ -19,4 +19,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements_worker.txt streamlit pytest
-      - run: python -m pytest -q tests/test_neona_stable_telegram.py tests/test_neona_inbound_finance.py tests/test_neona_farewell_gift.py tests/test_neona_calendar_exact_time.py tests/test_neonia_daily_source.py tests/test_neona_video_understanding.py
+      - run: python -m pytest -q tests/test_neona_stable_telegram.py tests/test_neona_inbound_finance.py tests/test_neona_farewell_gift.py tests/test_neona_calendar_exact_time.py tests/test_neonia_daily_source.py tests/test_neona_video_understanding.py tests/test_neona_story_quality.py
