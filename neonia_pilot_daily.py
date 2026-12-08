@@ -96,6 +96,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     from telethon.errors import FloodWaitError
     from telegram_stories_ui import TelegramStoriesError, fetch_telegram_story_feed
     from neona_telegram_contact_boundaries import excluded_telegram_contacts
+    from neona_story_quality import is_ad_only_caption
     import re
 
     if owner_id != PILOT_OWNER:
@@ -114,7 +115,8 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     recommendations = []
     for item in feed["stories"]:
         caption = re.sub(r"https?://\S+|[@#]\w+", "", item["caption"])
-        if item["story_url"] and item["expire_date"] and re.search(r"[^\W\d_]", caption):
+        if (item["story_url"] and item["expire_date"] and re.search(r"[^\W\d_]", caption)
+                and not is_ad_only_caption(caption)):
             recommendations.append(item)
     result = {
         "day": now.astimezone(BERLIN).date().isoformat(),

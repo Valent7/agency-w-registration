@@ -20,4 +20,4 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements_worker.txt streamlit pytest imageio-ffmpeg
       - run: python -m py_compile streamlit_app.py neona_story_delivery.py neonia_pilot_daily.py telegram_stories_ui.py
-      - run: python -m pytest -q tests/test_neona_stable_cabinet.py tests/test_neona_story_delivery.py tests/test_neona_story_finance.py
+      - run: python -m pytest -q tests/test_neona_stable_cabinet.py tests/test_neona_story_delivery.py tests/test_neona_story_finance.py tests/test_neona_story_quality.py
