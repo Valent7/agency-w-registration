@@ -321,32 +321,36 @@ def search_and_prepare_replies(owner_id):
 
 
 def _search_and_prepare_replies(owner_id):
-    """Run the Director's manual search, then prepare its persisted selection."""
+    """Continue the shared radar until the target or a real stopping condition."""
+    from zoneinfo import ZoneInfo
+
     prior = load_story_reply_topics(owner_id) or {}
     items = prior.get("recommendations", [])
-    blocked = None
-    try:
-        prepare_selected_replies(owner_id, report_block=True, items=items)
-    except StoryPreparationUnavailable as exc:
-        blocked = exc
-    if len(working_story_replies(owner_id, items)) >= 5:
-        return "Готовы пять актуальных комментариев."
-    if blocked and len(present_story_selection(owner_id, items)) >= 5:
-        raise blocked
-    batch = _scan_next_stories(owner_id, items, prior.get("next_state"))
-    items = [*items, *batch["recommendations"]]
-    if blocked:
-        raise blocked
-    if batch["recommendations"]:
-        prepare_selected_replies(owner_id, report_block=True, items=items)
-    if len(working_story_replies(owner_id, items)) >= 5:
-        return "Готовы пять актуальных комментариев."
-    if batch["next_state"]:
-        return "Доступны следующие страницы ленты. Повторное нажатие продолжит с сохранённой позиции."
-    if batch["recommendations"]:
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
+    cursor = prior.get("next_state") if prior.get("day") == today else None
+    seen = {cursor}
+
+    while True:
         ready = len(working_story_replies(owner_id, items))
-        return f"Лента проверена. Готовых комментариев: {ready} из 5."
-    return "Доступная лента проверена. Других ещё не обработанных публичных Stories с подписью пока нет."
+        if ready >= 5:
+            return "Готовы пять актуальных комментариев."
+        prepare_selected_replies(owner_id, report_block=True, items=items)
+        ready = len(working_story_replies(owner_id, items))
+        if ready >= 5:
+            return "Готовы пять актуальных комментариев."
+
+        batch = _scan_next_stories(owner_id, items, cursor)
+        items = [*items, *batch["recommendations"]]
+        cursor = batch["next_state"]
+        if not cursor or cursor in seen:
+            prepare_selected_replies(owner_id, report_block=True, items=items)
+            ready = len(working_story_replies(owner_id, items))
+            if ready >= 5:
+                return "Готовы пять актуальных комментариев."
+            if cursor or batch.get("pagination_stalled"):
+                return f"Telegram не продвинул позицию ленты. Готовых комментариев: {ready} из 5."
+            return f"Доступная лента исчерпана. Готовых комментариев: {ready} из 5."
+        seen.add(cursor)
 
 
 def run_daily_stories(owner_id, *, prepare_comments=False):
@@ -365,12 +369,7 @@ def run_daily_stories(owner_id, *, prepare_comments=False):
             saved = load_story_reply_topics(owner_id) or {}
             items = saved.get("recommendations", [])
             if prepare_comments:
-                for _ in range(8):
-                    reason = _search_and_prepare_replies(owner_id)
-                    if not reason.startswith("Доступны следующие страницы"):
-                        break
-                else:
-                    reason = "Достигнут предел страниц Stories за утренний запуск."
+                reason = _search_and_prepare_replies(owner_id)
             elif len(present_story_selection(owner_id, items)) >= 5:
                 reason = "Пять актуальных Stories уже сохранены."
             else:
