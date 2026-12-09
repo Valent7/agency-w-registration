@@ -118,9 +118,17 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         if (item["story_url"] and item["expire_date"] and re.search(r"[^\W\d_]", caption)
                 and not is_ad_only_caption(caption)):
             recommendations.append(item)
+    from neona_story_drafts import _eligible_story_authors
+
+    eligible = _eligible_story_authors(owner_id, recommendations)
     result = {
         "day": now.astimezone(BERLIN).date().isoformat(),
-        "target": 5, "recommendations": recommendations,
+        "target": 5, "recommendations": eligible,
+        "excluded_after_scan": len(recommendations) - len(eligible),
+        "pages": feed["pages"], "active_stories": feed["active_stories"],
+        "excluded_authors": feed["excluded_authors"],
+        "duplicate_stories": feed["duplicate_stories"],
+        "pagination_stalled": feed["pagination_stalled"],
         "checked": feed["checked"], "available_people": feed["available_people"],
         "skipped_repeats": feed["skipped_repeats"], "next_state": feed.get("next_state"),
     }

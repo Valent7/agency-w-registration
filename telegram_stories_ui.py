@@ -565,6 +565,10 @@ async def fetch_telegram_story_feed(
         feed: list[dict[str, Any]] = []
         now = datetime.now(UTC)
         active_people = 0
+        active_authors = set()
+        story_keys = set()
+        duplicate_keys = set()
+        excluded_authors = set()
         skipped_repeats = 0
 
         # Идём по ВСЕЙ ленте Telegram в её естественном порядке. Не останавливаемся
@@ -598,6 +602,16 @@ async def fetch_telegram_story_feed(
                 continue
 
             active_people += 1
+            active_authors.add(uid)
+            if public_captions_only:
+                for story in active_stories:
+                    if getattr(story, "public", False) and _story_expire_date(story):
+                        key = _story_key(uid, int(story.id))
+                        if key in excluded_story_keys or key in story_keys:
+                            duplicate_keys.add(key)
+                        story_keys.add(key)
+                if uid in excluded_author_ids:
+                    excluded_authors.add(uid)
             active_stories.sort(
                 key=lambda item: (
                     _story_date(item)
@@ -682,7 +696,14 @@ async def fetch_telegram_story_feed(
         return {
             "stories": feed,
             "checked": len(feed),
-            "available_people": active_people,
+            "available_people": len(active_authors) if public_captions_only else active_people,
+            "pages": len(pages),
+            "active_stories": len(story_keys),
+            "excluded_authors": len(excluded_authors),
+            "duplicate_stories": len(duplicate_keys),
+            "pagination_stalled": bool(getattr(result, "has_more", False)) and (
+                not getattr(result, "state", None) or result.state in seen_states
+            ),
             "skipped_repeats": skipped_repeats,
             "next_state": (
                 result.state if getattr(result, "has_more", False)
