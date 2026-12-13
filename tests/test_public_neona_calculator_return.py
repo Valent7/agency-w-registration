@@ -119,6 +119,17 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
                             {"role": "assistant", "content": result["reply"]}])
             return result["session"], result["reply"]
 
+    async def test_no_pressure_after_answer(self):
+        for message, tail in [
+            ("Не хочу встречу. Можем здесь?", "Что отнимает время?"),
+            ("Кто вы и чем полезны?", "Какие у вас задачи?"),
+            ("Как сохранить контакт?", "Что важнее — время или качество?"),
+            ("Как сохранить контакт?", "[INVITE]"),
+        ]:
+            _, answer = await self.journal_turn(message, "Вы проверяете черновики. " + tail,
+                                                self.token, [])
+            self.assertTrue(answer.endswith("Вы проверяете черновики."), answer)
+
     async def test_identity_and_change_of_mind(self):
         history = []
         token, answer = await self.journal_turn("Кто вы?", None, self.token, history)

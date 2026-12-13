@@ -323,8 +323,10 @@ async def public_neona_chat(request):
             instructions=(_PROMPT + "\n\nПРОВЕРЕННЫЕ ЗНАНИЯ АГЕНТСТВА:\n" +
                           _agency_mission_context() + "\n" + dialogue.agency_brief() +
                           ("\nСайт сам добавит в начало: " + introduction +
-                           " Не повторяй представление. Ответь на остальные вопросы посетителя."
+                           " Не повторяй представление и не упоминай инструкции или сайт. Ответь на остальные вопросы посетителя на одном коротком примере без встречного вопроса."
                            if asks_role else "") +
+                          ("\nПосетитель отказался. Просто ответь на его вопросы без встречных вопросов."
+                           if declined else "") +
                           ("\nОтветь без повторного приглашения и без [INVITE]." if pause else "") +
                           "\n\nТвой руководитель (живой человек): " +
                           owner_presentation(identity["owner_name"])[0] + ". " + calc_context),
@@ -370,9 +372,20 @@ async def public_neona_chat(request):
         answer = _BOOKING_GUIDANCE
     else:
         answer = dialogue.without_invitation(answer)
+        # Keep the substantive answer. Avoid a trailing questionnaire after a
+        # refusal or introduction, and false trade-offs even on later turns.
+        if answer.endswith("?"):
+            parts = re.split(r"(?<=[.!?])\s+", answer)
+            last = parts[-1].casefold()
+            if len(parts) > 1 and (declined or asks_role or
+                    ("важнее" in last and " или " in last and "врем" in last)):
+                answer = " ".join(parts[:-1])
+                invite = False
         if not answer:
             answer = "Можем продолжить здесь. Какой вопрос вам важно разобрать?"
-        elif invite and "?" not in answer:
+        elif (invite and not asks_role and "?" not in answer
+              and (display_name.casefold() in answer.casefold()
+                   or re.search(r"\b(?:встреч|созвон|разговор)\w*", answer, re.I))):
             answer = answer[:1200] + " " + _INVITATION
             session = sign({**identity, "invitation": "pending"})
     if asks_role:
