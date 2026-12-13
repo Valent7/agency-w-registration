@@ -69,6 +69,31 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
         }
         self.token = booking.sign(self.identity)
 
+    async def test_journal_conversation(self):
+        for message, generated, expected in [
+            ("Зачем мне встреча?", "Разберём вашу переписку. [INVITE]", "Разберём вашу переписку. Хотите договориться о встрече?"),
+            ("Не хочу встречу, я боюсь потерять контроль.", "Вы сами проверяете черновики.", "Вы сами проверяете черновики."),
+            ("Да, мне подходит разговор", "[FORM]", chat._FORM_STEPS),
+            ("Я уже записан?", "Вы записаны на завтра.", chat._BOOKING_GUIDANCE),
+            ("Когда?", "Встреча назначена на завтра. [INVITE]", chat._BOOKING_GUIDANCE),
+            ("Хочу встречу", None, chat._FORM_STEPS),
+            ("Да!", None, chat._FORM_STEPS),
+            ("Обязательно встречаться?", "Встреча не обязательна.", "Встреча не обязательна."),
+        ]:
+            with self.subTest(message=message), patch("openai.OpenAI") as ai, patch.object(
+                    chat, "_rate_limit", return_value=True):
+                generate = ai.return_value.responses.create
+                generate.return_value.output_text = generated
+                history = [{"role": "assistant", "content": chat._INVITATION}] if message == "Да!" else []
+                request = Request({"session": self.token, "message": message, "history": history})
+                request.headers = dict(request.headers, origin="https://agency-w-journal.onrender.com")
+                response = await chat.public_neona_chat(request)
+                self.assertEqual(json.loads(response.body)["reply"], expected)
+                if generated is None:
+                    generate.assert_not_called()
+                else:
+                    self.assertIn("время для жизни", generate.call_args.kwargs["instructions"])
+
     async def test_new_interest_receives_calculation_and_mission(self):
         captured = {}
 
@@ -133,7 +158,7 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
             return {"id": 17}
 
         def get(*args, **kwargs):
-            return [{"id": 17}] if records else []
+            return [dict(records[0], id=17)] if records else []
 
         theo = SimpleNamespace(_table_get=get, _create_meeting=create,
                                _load_zoom_link=lambda owner: ("", ""))

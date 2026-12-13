@@ -74,11 +74,22 @@ _PROMPT = """Ты — Неона, ИИ-секретарь-референт ЖИ�
 Не начинай каждый ответ с цифр: уже использованную цифру повторяй,
 только если это нужно для смысла. Не утверждай, что весь объём времени
 обязательно удастся освободить.
-Если человек хочет встречу, после явного согласия предложи кнопку
-«Записаться на встречу»; сайт проверяет календарь, записывает только после
-подтверждения посетителя. Не обещай запись без подтверждения от сервера.
+Чат не видит календарь и не записывает. Никогда не подтверждай запись или слот.
+В свободном ответе называй встречу «разговором» или «консультацией».
+Чтобы пригласить, объясни, что конкретно поможет разобрать руководитель,
+и закончи отдельным маркером [INVITE] вместо вопроса. Сайт добавит вопрос.
+Только после явного согласия на встречу закончи маркером [FORM] вместо
+инструкции. Сайт покажет порядок записи. При сомнении или отказе без маркеров.
 НОВЫЙ ДОБРОВОЛЬНЫЙ ВХОД:
-Посетитель сам открыл калькулятор и написал в этом чате — это новый интерес.
+Посетитель открыл журнал или калькулятор и написал в этом чате.
+Не предполагай, что он уже прошёл расчёт или что видишь его переписку в Telegram.
+Сначала ответь по существу на каждый вопрос, включая сомнения о цене, доверии,
+контроле и смысле разговора. Если факта нет, прямо обозначь, что нужно уточнить.
+Не спорь и не уводи от ответа в форму. На примере задачи человека покажи,
+как ИИ-агенты могут вернуть время для жизни. Например, агент готовит черновики
+повторяющихся ответов, человек проверяет тон и решает, что отправить.
+Свяжи это с тем, на что собеседник хотел бы потратить освободившееся время.
+Не выдумывай его цели или число сэкономленных часов.
 Не проси вспоминать или объяснять прошлый отказ и не упрекай за него.
 Ориентируйся на расчёт и текущий разговор. У тебя нет доступа к прошлой личной
 переписке в Telegram, Instagram или VK; не утверждай, что помнишь её.
@@ -168,6 +179,17 @@ _BOOKING_WORDS = re.compile(
     r"назнач[а-яё]*\s+(?:вас|меня|на)|appointment|booking|\bbooked\b",
     re.IGNORECASE,
 )
+_DIRECT_BOOKING = re.compile(
+    r"(?:да[, ]+)?(?:хочу (?:встречу|записаться)|запишите меня|как записаться|"
+    r"давайте встретимся|соглас(?:ен|на) на встречу)(?: на встречу)?[.!? ]*",
+    re.I,
+)
+_FORM_STEPS = (
+    "Нажмите «Записаться на встречу», выберите время, часовой пояс и формат. "
+    "После проверки свободного времени подтвердите запись в форме. "
+    "Когда встреча попадёт в календарь, на экране появится подтверждение."
+)
+_INVITATION = "Хотите договориться о встрече?"
 _BOOKING_GUIDANCE = (
     "Этот чат не подтвердил запись встречи. Откройте «Записаться на встречу», "
     "проверьте время и подтвердите запись в форме."
@@ -266,8 +288,14 @@ async def public_neona_chat(request):
         return _reply({"error": "Лимит обращений временно исчерпан. Попробуйте позже."}, 429, origin)
 
     display_name, _ = owner_presentation(identity["owner_name"])
-    if _BOOKING_WORDS.search(message):
-        return _reply({"reply": _BOOKING_GUIDANCE, "owner_name": display_name,
+    # History may guide the wording only. It never authorizes calendar writes.
+    agreed = (
+        history and history[-1]["role"] == "assistant"
+        and history[-1]["content"].strip().endswith(_INVITATION)
+        and re.fullmatch(r"(?:да|давайте|согласен|согласна)[.! ]*", message.strip(), re.I)
+    )
+    if agreed or _DIRECT_BOOKING.fullmatch(message.strip()):
+        return _reply({"reply": _FORM_STEPS, "owner_name": display_name,
                        "session": session}, origin=origin)
 
     api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
@@ -317,8 +345,21 @@ async def public_neona_chat(request):
         r"доброе\s+утро|приветствую|привет)[!.,\s—-]*",
         "", answer, flags=re.IGNORECASE
     ).strip() or answer
-    if _BOOKING_WORDS.search(answer):
+    # Only the form may report a booking. Keep the existing free-text guard
+    # and render invitations / instructions separately from generated text.
+    suffix = ""
+    if answer.endswith("[FORM]"):
+        suffix = _FORM_STEPS
+    elif answer.endswith("[INVITE]"):
+        suffix = _INVITATION
+    answer = answer.replace("[FORM]", "").replace("[INVITE]", "").strip()
+    checked = re.sub(r"\bвстреча не обязательна\b|\bбез встречи\b", "", answer, flags=re.I)
+    if _BOOKING_WORDS.search(checked) or re.search(
+        r"записан[аы]?\b|записала|внес[её]н[аы]? в календарь|слот подтвержд[её]н", answer, re.I
+    ):
         answer = _BOOKING_GUIDANCE
+    elif suffix:
+        answer = (answer[:1250 - len(suffix)] + " " + suffix).strip()
     return _reply({"reply":answer[:1600], "owner_name":display_name,
                    "session":session}, origin=origin)
 
