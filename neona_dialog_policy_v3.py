@@ -21,7 +21,8 @@ from pathlib import Path
 
 import requests
 import neona_dialog_policy_v2 as v2
-from neona_farewell_gift import closing_gift
+from neona_farewell_gift import closing_gift, verified_material_url
+from neonia_delegation_policy import PILOT_OWNER
 
 legacy = v2.legacy
 core = v2.core
@@ -341,6 +342,14 @@ def _dialog_instructions(owner_name: str, first_name: str, context: dict, greet:
 - не вытаскивай старую тему из памяти, если последняя реплика явно о другом;
 - не веди к Агентству W в каждой реплике: сначала будь нормальным собеседником.
 
+ЖУРНАЛ АГЕНТСТВА W:
+Если просят сайт Агентства, журнал или где познакомиться с нами, предложи
+журнал «Время жить» и вставь [JOURNAL] вместо URL. Не придумывай адрес.
+Ответь и на остальные вопросы. В журнале можно продолжить со мной в чате
+и разобрать, как ИИ-агенты освободят время для жизни на примере человека.
+Не предлагай в этой реплике калькулятор или встречу. Не вставляй маркер
+при отказе от ссылок, обсуждении чужого сайта или простом «понятно».
+
 КАЛЬКУЛЯТОР ВРЕМЕНИ — НЕОБЯЗАТЕЛЬНЫЙ ПОЛЕЗНЫЙ ИНСТРУМЕНТ:
 У Агентства W есть калькулятор https://agency-w-time.onrender.com/
 Он позволяет человеку оценить, сколько времени у него уходит на рутину.
@@ -500,6 +509,24 @@ def _repair_reply(config, owner_name: str, text: str, reply: str, problem: str, 
     return _call_reasoning_model(config, instructions, text, owner_id=owner_id)
 
 
+_JOURNAL = "https://agency-w-journal.onrender.com/"
+_SITE_REQUEST = re.compile(
+    r"(?:а |скажите |пожалуйста |подскажите )*"
+    r"(?:(?:есть(?: ли)? |у вас |у агентства(?: w)? |ваш |какой |где |"
+    r"можно |дайте |пришлите |ссылку на |официальный )*(?:сайт|журнал)"
+    r"(?: агентства(?: w)?| есть| у вас| у агентства(?: w)?)?|"
+    r"где (?:можно )?(?:почитать|узнать больше|посмотреть) (?:об? |про )"
+    r"(?:вас|(?:вашем? )?агентств[ое](?: w)?)|"
+    r"где (?:можно )?познакомиться с (?:вашим )?агентством(?: w)?)"
+)
+
+
+def _journal_link(config, owner_id):
+    if str(owner_id) == str(PILOT_OWNER):
+        return _JOURNAL
+    return verified_material_url(config, owner_id, _JOURNAL) if owner_id else None
+
+
 def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owner_id=None):
     instructions = _dialog_instructions(owner_name, first_name, context, greet)
     raw = _call_reasoning_model(
@@ -611,6 +638,15 @@ def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owne
                 reply += ". "
             reply += f"Хотите, я организую вам встречу с {forms['instrumental']}?"
 
+    if "[JOURNAL]" in reply and (not owner_id or text.startswith("Ниже — описание присланного видео")):
+        reply = reply.replace("[JOURNAL]", "").strip()
+    if "[JOURNAL]" in reply:
+        url = _journal_link(config, owner_id)
+        reply = reply.replace("[JOURNAL]", url or "").strip()
+        if not url:
+            reply = "У Агентства есть журнал «Время жить». Могу пока ответить здесь."
+        action = "continue"
+
     return {"reply": reply, "intent": intent, "action": action, "why": why}
 
 
@@ -653,6 +689,22 @@ def _process_v3(
     stage, context = _repair_false_legacy_stage(stage, context)
     state["stage"] = stage
     state["context"] = context
+
+    # A standalone request is answerable even when the model is unavailable.
+    # Preserve pending calendar details. A website question never confirms a slot.
+    request = re.sub(r"[\s,.!?—:]+", " ", text.casefold()).strip()
+    if (stage != "contact_closed" and not context.get("contact_dialog_closed")
+            and not _must_use_deterministic_policy(text) and _SITE_REQUEST.fullmatch(request)):
+        url = _journal_link(config, owner_id)
+        reply = "У Агентства есть журнал «Время жить». Могу пока ответить здесь."
+        if url:
+            reply = (
+                f"Познакомиться с Агентством W можно в нашем журнале «Время жить» {url}\n"
+                "Например, ИИ-агенты могут готовить ответы на частые вопросы, "
+                "а вы решаете, что отправить. В чате журнала я отвечу на ваши вопросы "
+                "и покажу, как освободить время для жизни именно в вашей ситуации."
+            )
+        return reply, stage, True, context
 
     # Одно мягкое прощание после вежливого отказа от сотрудничества/встречи:
     # нейтральный подарок, не новый заход в продажу. Жёсткий запрет контакта
