@@ -161,7 +161,7 @@ class StoryDeliveryTest(unittest.TestCase):
             search.assert_awaited_once()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             self.assertEqual([button.label for button in app.button],
-                             controls + ["Удалить", "Отправить комментарий", "Удалить"])
+                             controls + ["Удалить", "Отправить комментарий"])
             app.run()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             send.assert_not_awaited()
@@ -227,7 +227,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_budget_block_still_saves_and_presents_stories_without_send_controls():
+def test_budget_block_preserves_pending_stories_without_empty_cards():
     from streamlit.testing.v1 import AppTest
 
     owner = pilot.PILOT_OWNER
@@ -242,8 +242,8 @@ def test_budget_block_still_saves_and_presents_stories_without_send_controls():
     with patch.object(pilot, "load_story_reply_topics", return_value={"recommendations": [story]}), \
          patch.object(drafts, "_story_set", return_value=([story], {})):
         app.run()
-        assert [button.label for button in app.button] == ["Найти 5 Stories", "Удалить"]
-        assert any("Комментарий пока не подготовлен" in item.value for item in app.caption)
+        assert [button.label for button in app.button] == ["Найти 5 Stories"]
+        assert not app.text_area and not app.exception
 
     with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
          patch.object(drafts, "load_story_reply_topics", return_value={}), \

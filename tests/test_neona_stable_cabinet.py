@@ -34,7 +34,7 @@ def test_radar_delete_removes_only_the_selected_story_and_survives_rerun():
     from telegram_stories_ui import _story_rotation_key
 
     owner = PILOT_OWNER
-    first = {"telegram_id": 25, "story_id": 60, "name": "Убрать", "draft": {}}
+    first = {"telegram_id": 25, "story_id": 60, "name": "Убрать", "draft": {"reply": "Спасибо за историю!"}}
     second = {**first, "story_id": 61, "name": "Сохранить"}
     app = AppTest.from_string(
         "from telegram_stories_ui import render_telegram_stories_radar\n"

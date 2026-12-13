@@ -1520,6 +1520,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         with_comments = sum(bool(item["draft"].get("reply")) for item in recommendations)
         st.caption(f"Stories в работе · {len(recommendations)}/{DAILY_STORY_TARGET} · "
                    f"С комментариями · {with_comments}")
+        if with_comments < DAILY_STORY_TARGET:
+            st.caption("Чтобы подготовить недостающие комментарии, нажмите «Найти 5 Stories».")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
             return
@@ -1584,12 +1586,6 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 st.caption("У автора нет публичного username — откройте его Story в ленте Telegram.")
 
             if pilot_owner:
-                if not draft.get("reply"):
-                    st.caption({
-                        "no_comment": "Неона обработала Story и оставила её без комментария.",
-                        "content_unavailable": "Содержание Story недоступно для подготовки комментария.",
-                    }.get(draft.get("outcome"), "Комментарий пока не подготовлен."))
-                    continue
                 with st.form(f"{reply_key}_send"):
                     reply = st.text_area("Комментарий Неоны", value=draft["reply"],
                         key=reply_key, height=110, max_chars=3000)

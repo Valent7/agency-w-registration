@@ -46,4 +46,27 @@ class StoryQualityTests(unittest.TestCase):
         }
         with patch.object(drafts, "_story_set", return_value=(items, prepared)):
             visible = drafts.present_story_selection(7, items)
-        self.assertEqual([item["telegram_id"] for item in visible], [2, 3])
+        self.assertEqual([item["telegram_id"] for item in visible], [2])
+
+    def test_manual_refill_uses_saved_media_without_audience_match(self):
+        items = [{"telegram_id": i, "story_id": 9, "audience_rank": 0, "caption": ""}
+                 for i in range(1, 7)]
+        prepared = {drafts._draft_id(7, item): {"reply": "Спасибо!"} for item in items[:3]}
+        prepared[drafts._draft_id(7, items[5])] = {"reply": "   "}
+
+        def refill(owner, *, items, report_block):
+            for item in items[3:5]:
+                prepared[drafts._draft_id(owner, item)] = {"reply": "Какая красота!"}
+
+        with patch.object(drafts, "_story_set", return_value=(items, prepared)), \
+             patch.object(drafts, "load_story_reply_topics", return_value={"recommendations": items}), \
+             patch.object(drafts, "prepare_selected_replies", side_effect=refill) as prepare, \
+             patch.object(drafts, "_scan_next_stories") as scan:
+            self.assertEqual(len(drafts.present_story_selection(7, items)), 3)
+            prepare.assert_not_called()
+            drafts._search_and_prepare_replies(7)
+            prepare.assert_called_once()
+            scan.assert_not_called()
+            cards = drafts.present_story_selection(7, items)
+            self.assertEqual(len(cards), 5)
+            self.assertTrue(all(card["draft"]["reply"].strip() for card in cards))

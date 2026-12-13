@@ -282,7 +282,7 @@ def _story_set(owner_id, items):
 def working_story_replies(owner_id, items):
     available, prepared = _story_set(owner_id, items)
     ready = {}
-    for item in available:
+    for item in sorted(available, key=lambda row: -row.get("audience_rank", 0)):
         draft = prepared_reply_for(owner_id, item, prepared)
         if str(draft.get("reply") or "").strip():
             ready.setdefault(item["telegram_id"], {**item, "draft": draft})
@@ -290,20 +290,8 @@ def working_story_replies(owner_id, items):
 
 
 def present_story_selection(owner_id, items):
-    """Show up to five active, unsent authors, including Stories without drafts."""
-    available, prepared = _story_set(owner_id, items)
-    selected = {}
-    for item in available:
-        author = item["telegram_id"]
-        draft = prepared_reply_for(owner_id, item, prepared)
-        if not draft.get("reply") and (
-            draft.get("outcome") in {"no_comment", "content_unavailable"}
-            or is_ad_only_caption(item.get("caption"))
-        ):
-            continue
-        if author not in selected or (draft.get("reply") and not selected[author]["draft"].get("reply")):
-            selected[author] = {**item, "draft": draft}
-    return sorted(selected.values(), key=lambda item: (not bool(item["draft"].get("reply")), -item.get("audience_rank", 0)))[:5]
+    """Use the same ready-only selection for the counter and every displayed card."""
+    return working_story_replies(owner_id, items)
 
 
 def daily_story_comment_totals(owner_id, now):
@@ -455,6 +443,12 @@ def _search_and_prepare_replies(owner_id):
 
     if len(working_story_replies(owner_id, items)) >= 5:
         return "Готовы пять актуальных комментариев."
+    # Refill vacated slots from the last completed feed before requesting another page.
+    if items and not cursor:
+        items = sorted(items, key=lambda item: -item.get("audience_rank", 0))
+        prepare_selected_replies(owner_id, report_block=True, items=items)
+        if len(working_story_replies(owner_id, items)) >= 5:
+            return "Готовы пять актуальных комментариев."
     while True:
         batch = _scan_next_stories(owner_id, items, cursor)
         rejected.update(batch.get("rejection_reasons", {}))
