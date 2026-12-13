@@ -37,9 +37,9 @@ def test_run_only_current_due_request(kind,when,enabled,changed,expected):
         top.process(row,now)
     assert run.called == expected
     if expected:
-        run.assert_called_once_with(owner_id=11,prepare_comments=False)
+        run.assert_called_once_with(owner_id=11)
         assert claim.call_args.kwargs["slot"] == (0 if kind == top.AUTO else "test")
         assert save.call_args.args[1]["updated_at"] == "eq.v1"
         result = save.call_args.args[2]["result"]
-        assert result["last"]["stories"] == 4
+        assert "stories" not in result["last"] and result["last"]["people"] == 2
         assert result["next_msk"] == ("2026-12-14T17:24" if kind == top.AUTO else None)

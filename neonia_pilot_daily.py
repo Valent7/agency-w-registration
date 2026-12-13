@@ -287,7 +287,7 @@ def _run_telegram():
     ) if key in result}
 
 
-CHANNELS = {"vk": _run_vk, "telegram": _run_telegram, "stories": _run_daily_stories}
+CHANNELS = {"vk": _run_vk, "telegram": _run_telegram}
 
 
 def run_once(channel="all"):
@@ -367,8 +367,7 @@ def run_director_morning(now=None):
     return _channel("director_morning", _director_morning_results, local.date())
 
 
-def _director_morning_results(*, prepare_comments=True, owner_id=PILOT_OWNER):
-    from neona_story_drafts import run_daily_stories
+def _director_morning_results(*, owner_id=PILOT_OWNER):
     from stagirite_center import ensure_weekly_candidates_for_neona
 
     try:
@@ -395,14 +394,9 @@ def _director_morning_results(*, prepare_comments=True, owner_id=PILOT_OWNER):
             partners["message"] += " Достигнут предел порций за утренний запуск."
     except Exception as exc:
         partners = {"ok": False, "message": f"Поиск партнёров прерван ({type(exc).__name__})."}
-    try:
-        stories = run_daily_stories(owner_id, prepare_comments=prepare_comments)
-    except Exception as exc:
-        stories = {"reason": f"Радар Stories прерван ({type(exc).__name__})."}
-    return {
-        "status": "completed" if partners.get("complete") and stories.get("ready" if prepare_comments else "found") == 5 else "partial",
-        "partners": partners, "stories": stories,
-    }
+    return {"status": "completed" if partners.get("complete") else "partial",
+            "partners": partners}
+
 
 
 def morning_cycle(now=None):
@@ -440,7 +434,7 @@ def morning_cycle(now=None):
                     "select": "telegram_id", "telegram_id": f"eq.{owner_id}", "limit": 1})
                 if not sessions:
                     return {"status": "partial", "error": "telegram_session_missing"}
-                return _director_morning_results(owner_id=owner_id, prepare_comments=owner_id == PILOT_OWNER)
+                return _director_morning_results(owner_id=owner_id)
             receipt = _channel(name, prepare, day, owner_id=owner, slot=slot)
             if receipt.get("status") not in ("completed", "partial"):
                 print(f"[StagiriteMorning] outcome={receipt.get('status')}", flush=True)
@@ -453,7 +447,7 @@ def run_director_free_check():
     from agency_access_control import is_agency_access_revoked
     if is_agency_access_revoked(PILOT_OWNER):
         return {"status": "director_access_revoked"}
-    return _channel("director_free_check", lambda: _director_morning_results(prepare_comments=False),
+    return _channel("director_free_check", _director_morning_results,
                     datetime.now(BERLIN).date())
 
 

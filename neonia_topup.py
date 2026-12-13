@@ -33,7 +33,7 @@ def save(owner, kind, value=None):
     if kind == MANUAL:
         result = {"next_msk": minute(now), "request": str(uuid4())}
     row = {"id": key(owner, kind), "owner_telegram_id": int(owner), "task_kind": kind,
-           "assignment": "Добор Telegram и Stories", "status": "Настройки",
+           "assignment": "Добор кандидатов Telegram", "status": "Настройки",
            "result": result, "updated_at": now.astimezone(timezone.utc).isoformat()}
     stored = db._sb_post(TABLE, row, prefer="resolution=merge-duplicates,return=representation")
     if not stored or stored[0].get("result") != result:
@@ -44,14 +44,14 @@ def save(owner, kind, value=None):
 def render(st, owner, area):
     owner = int(owner)
     prefix = f"topup_{area}_{owner}"
-    with st.expander("Добор Telegram и Stories · время и запуск"):
+    with st.expander("Добор кандидатов Telegram · время и запуск"):
         try:
             rows = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{owner}",
                 "task_kind": f"in.({AUTO},{MANUAL})", "select": "task_kind,result,updated_at",
                 "order":"updated_at.desc"})
             by_kind = {r["task_kind"]:r["result"] for r in rows}
             saved = by_kind.get(AUTO, {}).get("time")
-            st.caption("Утренняя выдача в 04:00 МСК. Добор дополняет обе подборки до пяти. "
+            st.caption("Утренняя выдача в 04:00 МСК. Добор дополняет подборку до пяти. Stories запускаются отдельно вручную. "
                        "Сообщения кандидатам не отправляются.")
             st.write(f"Автодобор ежедневно в {saved} МСК" if saved else "Автодобор выключен")
             with st.form(prefix + "_form"):
@@ -69,8 +69,7 @@ def render(st, owner, area):
             for row in rows:
                 last = row["result"].get("last")
                 if last:
-                    st.caption(f"Последний запуск · {last['when']} МСК · Telegram {last['people']}/5 · "
-                               f"Stories {last['stories']}/5" if last.get("ok") else
+                    st.caption(f"Последний запуск · {last['when']} МСК · Telegram {last['people']}/5" if last.get("ok") else
                                "Добор не завершён. Проверьте подключение Telegram и источник поиска.")
                     break
         except Exception:
@@ -78,7 +77,7 @@ def render(st, owner, area):
 
 
 def process(row, local):
-    from neonia_pilot_daily import _channel, _director_morning_results, morning_access, PILOT_OWNER
+    from neonia_pilot_daily import _channel, _director_morning_results, morning_access
     owner = int(row["owner_telegram_id"])
     kind = row["task_kind"]
     cfg = dict(row["result"])
@@ -96,15 +95,14 @@ def process(row, local):
     result = {}
     if local - due < timedelta(hours=1) and morning_access(owner):
         def run():
-            return _director_morning_results(owner_id=owner, prepare_comments=owner == PILOT_OWNER)
+            return _director_morning_results(owner_id=owner)
         result = _channel("personal_topup" if scheduled else "manual_topup", run,
                           due.date(), owner_id=owner, slot=0 if scheduled else cfg["request"])
         if result.get("status") in ("storage_error", "claim_unavailable"):
             return
-    cfg["last"] = {"ok": bool(result.get("partners", {}).get("ok") and "found" in result.get("stories", {})),
+    cfg["last"] = {"ok": bool(result.get("partners", {}).get("ok")),
                    "when": minute(local).replace("T", " "),
-                   "people": len(result.get("partners", {}).get("candidate_ids", [])),
-                   "stories": result.get("stories", {}).get("found", 0)}
+                   "people": len(result.get("partners", {}).get("candidate_ids", []))}
     cfg["next_msk"] = next_time(local, cfg["time"]) if scheduled else None
     db._sb_patch(TABLE, filters, {"result": cfg, "updated_at": datetime.now(timezone.utc).isoformat()})
 

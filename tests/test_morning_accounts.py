@@ -34,7 +34,7 @@ def test_isolated_slots(hour, minute, slot):
     assert attempts == ([] if slot is None else [(daily.PILOT_OWNER,slot),(23,slot),(27,slot)])
     if attempts:
         assert [c.kwargs for c in run.call_args_list] == [
-            {"owner_id":daily.PILOT_OWNER,"prepare_comments":True},{"owner_id":23,"prepare_comments":False}]
+            {"owner_id":daily.PILOT_OWNER},{"owner_id":23}]
     assert len({daily._run_filters("director_morning", now.date(), owner, s)["id"]
                 for owner in [23,24] for s in range(3)}) == 6
 
@@ -102,3 +102,11 @@ def test_contact_verifies_id_before_reading_bio_and_ignores_empty_profile():
     assert cursor == 3 and client.await_count == 2
     assert [card["telegram_id"] for card in cards] == [3]
     assert cards[0]["business_evidence"] == ["https://t.me/found"]
+
+
+def test_morning_never_reads_stories_even_on_telegram_failure():
+    with patch.object(daily.telegram, "_workspace_state",side_effect=RuntimeError), \
+         patch.object(drafts,"run_daily_stories",side_effect=AssertionError) as radar:
+        result = daily._director_morning_results()
+        radar.assert_not_called()
+        assert "stories" not in result and "stories" not in daily.CHANNELS
