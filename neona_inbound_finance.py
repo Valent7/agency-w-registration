@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+
+import requests
 from uuid import NAMESPACE_URL, uuid5
 
 from neona_story_finance import StoryUsage, reserve_neona, usage_cost_nusd
@@ -23,6 +25,7 @@ class InboundFinanceError(RuntimeError):
 
 class InboundFinance:
     def __init__(self, owner_id, contact_id, message_id, *, source="telegram-inbound"):
+        self.cabinet = source == "director-cabinet"
         self.owner_id = owner_id
         self.event = f"{source}:{owner_id}:{contact_id}:{message_id}"
 
@@ -94,6 +97,27 @@ class InboundFinance:
         usage = StoryUsage()
         try:
             result = usage.request(kind, url, price=price, **kwargs)
+        except requests.HTTPError as error:
+            response = error.response
+            if not self.cabinet or response is None or response.status_code != 429:
+                raise
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            detail = payload.get("error") if isinstance(payload, dict) else None
+            code = detail.get("code") if isinstance(detail, dict) else None
+            # Keep raw provider messages and project identifiers out of the UI and ledger.
+            messages = {
+                "project_spend_limit_exceeded": "Достигнут лимит расходов проекта Неоны в OpenAI. Генерация приостановлена до восстановления лимита.",
+                "insufficient_quota": "OpenAI сообщает о нехватке квоты. Проверьте доступную квоту проекта Неоны.",
+                "rate_limit_exceeded": "OpenAI временно ограничил частоту запросов Неоны.",
+            }
+            if not isinstance(code, str) or code not in messages:
+                raise
+            if usage.calls:
+                usage.calls[-1]["provider_code"] = code
+            raise InboundFinanceError(messages[code] + " Не повторяйте этот запрос. Текст можно изменить вручную.") from error
         finally:
             usage.settle(self.owner_id, operation)
         if usage.calls[-1]["actual_nusd"] is None:

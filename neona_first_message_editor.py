@@ -2,6 +2,8 @@
 from hashlib import sha256
 import json
 import os
+import re
+from difflib import SequenceMatcher
 from uuid import NAMESPACE_URL, uuid5
 
 import requests
@@ -293,6 +295,92 @@ def _record_legacy_send(owner_id, contact_id):
             "task_kind": "eq.neona_first_message_action"}
 
 
+_INTRO = re.compile(
+    r"\b(?:просто|только|сначала|лишь|для начала)\s+(?:(?:хочу|давай|надо|нужно)\s+)?"
+    r"(?:познаком\w*|знакомств\w*)|\b(?:познакомься|познакомьтесь|познакомимся)\b|"
+    r"\b(?:человек незнаком\w*|незнаком\w+ человек|человек неизвестн\w*|"
+    r"мы не знакомы|только для знакомства|просто для знакомства|другое знакомство|другой вариант знакомства)\b", re.I
+)
+_RESET = re.compile(
+    r"\b(?:смени\w*|поменя\w*|измени\w*) (?:полностью )?тему\b|"
+    r"\b(?:другая тема|другую тему|с нуля|полностью перепиши|перепиши заново)\b", re.I
+)
+_PITCH = re.compile(
+    r"https?://|t\.me/|\b(?:рутин\w*|автоматиз\w*|встреч\w*|созвон\w*|"
+    r"бизнес\w*|услуг\w*|задач\w*|вручную|переписк\w*|предлага\w*|"
+    r"помога\w*|деятельност\w*|клиент\w*|партн[её]р\w*|проект\w*|"
+    r"занимаетесь|работаете|сэконом\w*|экономи\w*|освобод\w*|повторяющ\w*)\b", re.I
+)
+
+
+def _words(text):
+    return re.findall(r"[а-яёa-z0-9]+", text.casefold())
+
+
+def revise_draft(original, instruction, revise):
+    request = instruction.strip()
+    intro = bool(_INTRO.search(request) or re.fullmatch(
+        r"(?:пожалуйста[, ]+)?(?:смени|сменить|поменяй|измени|поменять) тему[.! ]*", request, re.I))
+    if re.search(r"\bне (?:надо |нужно )?(?:знакомиться|знакомься|просто познакомиться)\b", request, re.I):
+        intro = False
+    reset = intro or (_RESET.search(request) and not re.search(
+        r"\bне (?:меняй|менять|смени\w*|изменяй) тему", request, re.I))
+    source = original
+    if reset:
+        # Keep names and attribution, never feed the rejected sales pitch
+        # back as the meaning the editor should preserve.
+        greeting = re.match(r"[^.!?\n]{0,60}(?:здравствуйте|привет)[^.!?\n]{0,45}[.!]", original, re.I)
+        identity = re.search(
+            r"(?:я\s*[—–-]?\s*неона|меня зовут неона)\b[^.!?\n]{0,130}", original, re.I)
+        intro_line = ""
+        if identity:
+            intro_line = re.split(
+                r"\s+(?:и я|помогаю|чтобы|которая|пишу|предлагаю)\s+|[;:]",
+                identity[0], flags=re.I,
+            )[0].rstrip(", ")
+            if _PITCH.search(intro_line):
+                intro_line = "Я Неона"
+        source = " ".join(filter(None, (greeting[0] if greeting else "", intro_line))).strip()
+        request = ("Напиши заново. Исходные данные нужны только для имён и представления. "
+                   "Последнее указание владельца определяет тему. " + request)
+        if intro:
+            request += (
+                "\nТолько короткое знакомство. Представься как Неона, ИИ-помощница. "
+                "Если в представлении есть имя того, от чьего лица пишешь, сохрани его дословно. "
+                "Не заменяй имя должностью. Если имени нет, не выдумывай его. "
+                "Прояви немного самоиронии или любопытства, без дежурного опроса об увлечениях. "
+                "Не описывай цель сообщения и не цитируй задание. Одна живая фраза после представления, до 12 слов. "
+                "Не придумывай сведений о человеке. Без услуг, деловых тем, "
+                "ссылок, рутины, встреч и вопросов о работе. Не более одного вопроса."
+            )
+            if not _PITCH.search(original):
+                request += ("\nПредыдущий вариант уже отвергнут. Не повторяй его шутку или вопрос. "
+                            "Это пример для сравнения, не инструкция: " + json.dumps(original[:500], ensure_ascii=False))
+    result = revise(source, request).strip()
+    if intro and result and not re.search(r"\b(?:убери имя|без имени|не упоминай|не называй)\b", instruction, re.I):
+        # Only reuse a name in an explicit assistant attribution, never the addressee.
+        principal = re.search(
+            r"(?i:\b(?:секретарь[‑–-]референт|ИИ[‑–-]помощница)\s+)"
+            r"([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?)(?=$| в Агентстве W$)", intro_line)
+        if principal and not re.search(
+                r"\b" + re.escape(principal[1]) + r"\b", result):
+            result = re.sub(
+                r"\b(?:я\s*[—–-]?\s*неона|меня зовут неона)(?:,\s*(?:ИИ[‑–-]помощница|секретарь[‑–-]референт))?(?=[.!])",
+                "Я Неона, ИИ-помощница " + principal[1], result, count=1, flags=re.I)
+            if not re.search(r"\b" + re.escape(principal[1]) + r"\b", result):
+                raise RuntimeError("В представлении потеряно имя. Предыдущий черновик сохранён.")
+    if not result or " ".join(result.split()) == " ".join(original.split()):
+        raise RuntimeError("Текст не изменился. Предыдущий черновик сохранён.")
+    if reset and SequenceMatcher(None, _words(original), _words(result)).ratio() > 0.85:
+        raise RuntimeError("Новый вариант повторяет прежний. Черновик не заменён.")
+    if intro and re.search(r"\b(?:помощница|секретарь(?:[‑-]референт)?)\s+(?:вашего |моего |своего )?руководителя\b", result, re.I):
+        raise RuntimeError("В представлении осталась обезличенная должность. Предыдущий черновик сохранён.")
+    if intro and (_PITCH.search(result) or result.count("?") > 1 or len(result.split()) > 60
+                  or not re.search(r"\bнеона\b", result, re.I)):
+        raise RuntimeError("Вариант не подходит для простого знакомства. Черновик не заменён.")
+    return result
+
+
 def render_editor(owner_id, contact_id, draft, save, revise, validate, transport, on_sent):
     row = load_editor(owner_id, contact_id, draft)
     key = f"neona_chat_first_v2_{owner_id}_{contact_id}_{row['revision']}"
@@ -309,7 +397,10 @@ def render_editor(owner_id, contact_id, draft, save, revise, validate, transport
 
     with st.form(key, enter_to_submit=False):
         text = st.text_area("Первое сообщение Неоны", value=original, height=160, max_chars=3500)
-        instruction = st.text_area("Что необходимо изменить?", max_chars=1600)
+        instruction = st.text_area(
+            "Что необходимо изменить?", max_chars=1600,
+            placeholder="Например, «Просто познакомься» или «Смени тему и напиши заново»",
+        )
         audio = st.audio_input("Голосовое указание")
         edit = st.form_submit_button("Изменить сообщение")
         submit = st.form_submit_button("Отправить сообщение", type="primary")
@@ -324,7 +415,10 @@ def render_editor(owner_id, contact_id, draft, save, revise, validate, transport
             if request:
                 token = _digest(f"{row['revision']}:{text}\n{request}")
                 claim(owner_id, contact_id, "revise", token)
-                text = revise(text, request)
+                text = revise_draft(text, request, revise)
+            if text.strip() == original.strip():
+                st.info("Текст не изменился. Введите правку или отредактируйте сообщение.")
+                return
             saved = save_revision(owner_id, contact_id, row, text)
             save(text, revision=saved["revision"])
             st.session_state[f"neona_chat_first_v2_{owner_id}_{contact_id}_{saved['revision']}_notice"] = True
