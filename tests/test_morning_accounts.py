@@ -7,16 +7,17 @@ import neonia_pilot_daily as daily
 import neona_story_drafts as drafts
 
 
-@pytest.mark.parametrize("hour,minute,slot", [(3,59,None),(4,0,0),(4,45,1),(5,30,2),(6,0,None)])
+@pytest.mark.parametrize("hour,minute,slot", [(3,59,None),(4,0,0),(4,45,0),(5,30,0),(6,0,None)])
 def test_isolated_slots(hour, minute, slot):
     now = datetime(2026,12,13,hour,minute,tzinfo=ZoneInfo("Europe/Moscow"))
     attempts = []
     def read(table, params):
         if table == daily.TASK_TABLE:
-            return [{"owner_telegram_id": 25, "status": "Выполнено", "result": {"status":"completed"}},
+            return [{"owner_telegram_id": 28, "status": "Выполнено", "result": {"status":"partial"}},
+                    {"owner_telegram_id": 25, "status": "Выполнено", "result": {"status":"completed"}},
                     {"owner_telegram_id": 26, "status": "В работе", "result": {}}]
         if table == "agency_members":
-            return [{"telegram_id": i, "status": "'active'"} for i in [23,23,24,25,26,27]]
+            return [{"telegram_id": i, "status": "'active'"} for i in [23,23,24,25,26,27,28]]
         if table == "partner_activations":
             return [{"status": "pending" if params["telegram_id"] == "eq.24" else "confirmed"}]
         assert table == "telegram_sessions"

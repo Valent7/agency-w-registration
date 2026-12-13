@@ -406,22 +406,20 @@ def _director_morning_results(*, prepare_comments=True, owner_id=PILOT_OWNER):
 
 
 def morning_cycle(now=None):
-    """Durable per-account attempts at 04:00, 04:45 and 05:30 Moscow."""
+    """One initial morning run per account. Personal top-ups have their own journal."""
     zone = ZoneInfo("Europe/Moscow")
     local = (now or datetime.now(timezone.utc)).astimezone(zone)
     minutes = (local.hour - 4) * 60 + local.minute
     if not 0 <= minutes < 115:
         return
-    slot = minutes // 45
+    slot = 0
     day = local.date()
     name = "director_morning"
     rows = telegram._sb_get(TASK_TABLE, {
         "task_kind": f"eq.{PILOT_RUN_TASK}", "result->>channel": f"eq.{name}",
         "result->>day": f"eq.{day}", "select": "owner_telegram_id,result,status",
     })
-    skip = {int(r["owner_telegram_id"]) for r in rows
-            if r["status"] == "В работе" or r["result"].get("status") == "completed"
-            or int(r["result"].get("slot", 0)) >= slot}
+    skip = {int(r["owner_telegram_id"]) for r in rows}
     owners = [PILOT_OWNER]
     try:
         members = telegram._sb_get("agency_members", {"select": "telegram_id,status"})

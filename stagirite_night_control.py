@@ -376,4 +376,9 @@ def worker_forever(poll_seconds=60):
                 morning_cycle()
             except Exception as exc:
                 print(f"[StagiriteMorning] cycle_failure={type(exc).__name__}", flush=True)
+            try:
+                from neonia_topup import run_due
+                run_due()
+            except Exception as exc:
+                print(f"[NeoniaTopup] cycle_failure={type(exc).__name__}", flush=True)
         time.sleep(poll_seconds)
