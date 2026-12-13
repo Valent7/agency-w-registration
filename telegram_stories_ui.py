@@ -1392,6 +1392,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     from neonia_delegation_policy import PILOT_OWNER
     pilot_owner = owner_id == PILOT_OWNER
     st.markdown("### 🌿 Радар Stories Telegram")
+    from neonia_topup import render as render_topup
+    render_topup(st, owner_id, "stories")
     if pilot_owner:
         from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
         from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, load_story_reply_topics

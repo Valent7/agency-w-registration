@@ -154,13 +154,14 @@ class StoryDeliveryTest(unittest.TestCase):
              patch.object(drafts.storage, "_decrypt_json", side_effect=lambda value: value), \
              patch.object(delivery, "send_story_reply", AsyncMock()) as send:
             app.run()
-            self.assertEqual([button.label for button in app.button], ["Найти 5 Stories"])
-            app.button[0].click().run()
+            controls = ["Сохранить время", "Добрать сейчас", "Найти 5 Stories"]
+            self.assertEqual([button.label for button in app.button], controls)
+            app.button[2].click().run()
             self.assertFalse(app.exception)
             search.assert_awaited_once()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             self.assertEqual([button.label for button in app.button],
-                             ["Найти 5 Stories", "Удалить", "Отправить комментарий", "Удалить"])
+                             controls + ["Удалить", "Отправить комментарий", "Удалить"])
             app.run()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
             send.assert_not_awaited()

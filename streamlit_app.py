@@ -10986,6 +10986,8 @@ if telegram_login_valid or remembered_data:
                     st.divider()
 
                     # --------------------------------------------------
+                    from neonia_topup import render as render_topup
+                    render_topup(st, telegram_id, "neona")
                     # Сегодняшняя пятёрка Стагирита прямо у Неоны.
                     # --------------------------------------------------
                     if (
