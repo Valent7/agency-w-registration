@@ -44,7 +44,11 @@ _PROMPT = """Ты — Неона, ИИ-секретарь-референт ЖИ�
 получения сообщения посетителя. Поэтому НЕ здоровайся и НЕ представляйся снова
 ни в первом ответе ИИ, ни в последующих. Никогда не начинай реплику с
 «Здравствуйте», «Привет», «Добрый день» или «Меня зовут Неона».
-Если посетитель прямо спрашивает кто ты, объясни роль без нового приветствия.
+Ты представляешь своего руководителя в Агентстве W. Не называй себя личным помощником посетителя.
+Если спрашивают о цене и нет подтверждённых тарифов, прямо скажи, что точной цены у тебя нет.
+Если просят продолжить здесь, подтверди это. Не возвращайся к уже выясненным вопросам.
+Не заставляй выбирать между экономией времени и личным контактом. Покажи на одном
+конкретном примере, что делает ИИ, что остаётся человеку и где освобождается время.
 Не говори «представляю аккаунт» и «владелец аккаунта»; всегда говори о
 живом человеке по имени, без кавычек вокруг имени.
 Будь естественной, человечной, тактичной. Обычный ответ: 1–3 коротких
@@ -277,7 +281,12 @@ async def public_neona_chat(request):
     prior = identity.get("invitation")
     invited = (prior == "pending" and bool(history) and history[-1]["role"] == "assistant"
                and history[-1]["content"].strip().endswith(_INVITATION))
-    if dialogue.meeting_consent(message, invited):
+    # A change of mind must still be a complete, explicit request.
+    request_text = re.sub(
+        r"^(?:(?:теперь|сейчас|вс[её]-таки)\s+)?(?:я\s+)?(?=хочу\s)",
+        "", message.strip(), flags=re.I,
+    )
+    if dialogue.meeting_consent(request_text, invited):
         return _reply({"reply": _FORM_STEPS, "owner_name": display_name,
                        "session": sign({**identity, "invitation": "done"})}, origin=origin)
     declined = (dialogue.declines(message) or
@@ -296,6 +305,16 @@ async def public_neona_chat(request):
     if not api_key:
         return _reply({"error": "Чат пока не подключён к ИИ. Можно связаться с Агентством по кнопке ниже."}, 503, origin)
 
+    asks_role = re.search(
+        r"\b(?:кто (?:вы|ты)|кого (?:вы |ты )?представля(?:ете|ешь)|как (?:вас|тебя) зовут)\b",
+        message, re.I,
+    )
+    introduction = f"Я Неона, ИИ-секретарь Агентства W. Мой руководитель — {display_name}."
+    if re.fullmatch(r"(?:кто (?:вы|ты)|кого (?:вы |ты )?представля(?:ете|ешь)|как (?:вас|тебя) зовут)[?!. ]*",
+                    message.strip(), re.I):
+        return _reply({"reply": introduction, "owner_name": display_name,
+                       "session": session}, origin=origin)
+
     def _generate():
         from openai import OpenAI
         client = OpenAI(api_key=api_key, timeout=18, max_retries=0)
@@ -303,6 +322,9 @@ async def public_neona_chat(request):
             model=os.getenv("PUBLIC_NEONA_MODEL", "gpt-4.1-mini"),
             instructions=(_PROMPT + "\n\nПРОВЕРЕННЫЕ ЗНАНИЯ АГЕНТСТВА:\n" +
                           _agency_mission_context() + "\n" + dialogue.agency_brief() +
+                          ("\nСайт сам добавит в начало: " + introduction +
+                           " Не повторяй представление. Ответь на остальные вопросы посетителя."
+                           if asks_role else "") +
                           ("\nОтветь без повторного приглашения и без [INVITE]." if pause else "") +
                           "\n\nТвой руководитель (живой человек): " +
                           owner_presentation(identity["owner_name"])[0] + ". " + calc_context),
@@ -353,6 +375,10 @@ async def public_neona_chat(request):
         elif invite and "?" not in answer:
             answer = answer[:1200] + " " + _INVITATION
             session = sign({**identity, "invitation": "pending"})
+    if asks_role:
+        answer = re.sub(r"^я\s+(?:[—-]\s*)?(?:неона\b|ваш(?:а)? (?:личн\w+ )?помощ\w+)[^.!?]*[.!?]\s*",
+                        "", answer, flags=re.I)
+        answer = (introduction + " " + answer).strip()
     return _reply({"reply":answer[:1600], "owner_name":display_name,
                    "session":session}, origin=origin)
 

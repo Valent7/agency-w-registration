@@ -119,6 +119,22 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
                             {"role": "assistant", "content": result["reply"]}])
             return result["session"], result["reply"]
 
+    async def test_identity_and_change_of_mind(self):
+        history = []
+        token, answer = await self.journal_turn("Кто вы?", None, self.token, history)
+        self.assertIn("Неона", answer)
+        self.assertIn("Анна", answer)
+        token, answer = await self.journal_turn("Кто вы и чем полезны?",
+            "Я — ваш личный помощник. ИИ готовит черновики.", token, history)
+        self.assertIn("Агентства W", answer)
+        self.assertIn("черновики", answer)
+        self.assertNotIn("личный помощник", answer)
+        for question in ("Не хочу встречу", "Теперь хочу встречу, если это бесплатно", "Теперь я хочу встречу?"):
+            token, answer = await self.journal_turn(question, "Можем продолжить здесь.", token, history)
+            self.assertNotEqual(answer, chat._FORM_STEPS)
+        token, answer = await self.journal_turn("Теперь хочу встречу", None, token, history)
+        self.assertEqual(answer, chat._FORM_STEPS)
+
     async def test_invite_explain_decline_and_reopen(self):
         history = []
         token, answer = await self.journal_turn(
