@@ -5521,15 +5521,16 @@ def ensure_weekly_candidates_for_neona(
     import telegram_scout_worker as storage
 
     preference = owner_source(storage._workspace_state(owner_id)[0])
-    if preference[0] != "chats":
-        if morning:
-            return {"ok": False, "message": "Для утреннего поиска требуется выбранное публичное Telegram-сообщество."}
+    if preference[0] != "chats" and not morning:
         return _ensure_weekly_candidates_for_neona(owner_id, prepare_candidates_fn, force_prepare)
+    if morning:
+        from neonia_selected_source import prepare_public_contacts
+        prepare_candidates_fn = prepare_saved_chat if preference[0] == "chats" else prepare_public_contacts
 
     try:
         with selected_search_lock(owner_id):
             return _ensure_weekly_candidates_for_neona(
-                owner_id, prepare_saved_chat if morning else prepare_candidates_fn, True,
+                owner_id, prepare_candidates_fn, True,
                 saved_preference=preference,
             )
     except RuntimeError as exc:

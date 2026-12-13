@@ -379,6 +379,8 @@ def _director_morning_results(*, prepare_comments=True, owner_id=PILOT_OWNER):
             chat = selected_chat_details(state)
             key = str(chat["chat_id"]) if chat else ""
             positions = (state.get("source_progress") or {}).get("public_message_checkpoints") or {}
+            if not key:
+                return "contacts", (state.get("source_progress") or {}).get("morning_public_contacts")
             return key, positions.get(key)
 
         partners = {}

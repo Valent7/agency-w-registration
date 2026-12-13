@@ -59,3 +59,45 @@ def test_partner_exclusions():
          patch.object(drafts.storage,"_sb_get",return_value=[]):
         assert drafts._eligible_story_authors(23,[{"telegram_id":i,"story_id":9} for i in [1,2,3]]) == [
             {"telegram_id":3,"story_id":9}]
+
+
+def test_public_handles_skip_prior_ids_and_renamed_duplicates():
+    from neonia_selected_source import _public_handles
+    state = {"candidates": [{"telegram_id":1, "username":"old_name"}],
+             "contacts": [{"telegram_id":i, "is_owner_contact":True, "username":name}
+                          for i,name in enumerate(["first","old_name","OLD_NAME","","fresh_name","@Fresh_Name"],1)]}
+    assert _public_handles(state, {1}) == [(5,"fresh_name")]
+
+
+@pytest.mark.parametrize("mode,chat", [("contacts",None), ("chats",12)])
+def test_respects_owner_source(mode, chat):
+    import stagirite_center as center
+    import neonia_selected_source as source
+    with patch.object(daily.telegram, "_workspace_state", return_value=(
+            {"daily_source_mode":mode,"selected_source_chat":chat}, "version")), \
+         patch.object(source,"selected_search_lock",return_value=nullcontext()), \
+         patch.object(center,"_ensure_weekly_candidates_for_neona") as run:
+        center.ensure_weekly_candidates_for_neona(23, force_prepare=True, morning=True)
+        assert run.call_args.args[1] == (source.prepare_saved_chat if chat else source.prepare_public_contacts)
+        assert run.call_args.kwargs["saved_preference"] == (mode,chat)
+
+
+def test_contact_verifies_id_before_reading_bio_and_ignores_empty_profile():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from telethon.tl.types import User, UserStatusRecently
+    import neonia_selected_source as src
+    client = AsyncMock()
+    client.get_me.return_value = SimpleNamespace(id=23)
+    client.get_entity.side_effect = [User(id=i, username=name, first_name="Test", status=UserStatusRecently())
+                                     for i,name in [(99,"renamed"),(2,"empty"),(3,"found")]]
+    client.side_effect = [SimpleNamespace(full_user=SimpleNamespace(about=bio)) for bio in
+                          ["", "Я предприниматель, владелец бизнеса по обучению партнёров"]]
+    with patch.object(src, "TelegramClient", return_value=client), patch.object(src, "StringSession"), \
+         patch.object(src.storage,"_telegram_api_credentials",return_value=(0,"")):
+        cards, cursor = asyncio.run(src._public_contact_cards(23,"",[(1,"renamed"),(2,"empty"),(3,"found")],
+                                    src._approved_activities({"summary":"владелец бизнеса"}),5))
+    assert cursor == 3 and client.await_count == 2
+    assert [card["telegram_id"] for card in cards] == [3]
+    assert cards[0]["business_evidence"] == ["https://t.me/found"]

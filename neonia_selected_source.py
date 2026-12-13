@@ -441,3 +441,106 @@ def selected_search_lock(owner_id, *, scope="partners"):
             **filters, "status": "eq.В работе", "result->>token": f"eq.{token}",
         }, {"status": "Выполнено"}):
             raise RuntimeError("Снятие блокировки поиска не подтверждено.")
+
+
+def _public_handles(state, excluded):
+    seen = {_normalized(c.get("username")) for c in state.get("candidates") or []
+            if int(c.get("telegram_id") or 0) in excluded}
+    handles = {}
+    for entry in state.get("contacts") or []:
+        if not isinstance(entry, dict) or not entry.get("is_owner_contact"):
+            continue
+        uid = int(entry.get("telegram_id") or 0)
+        handle = str(entry.get("username") or "").strip().lstrip("@")
+        if (uid <= 0 or uid in excluded or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{3,31}", handle)
+                or _normalized(handle) in seen):
+            continue
+        handles.setdefault(uid, handle)
+        seen.add(_normalized(handle))
+    return sorted(handles.items())
+
+
+async def _public_contact_cards(owner_id, session, page, activities, limit):
+    client = TelegramClient(StringSession(session), *storage._telegram_api_credentials(),
+                            flood_sleep_threshold=0, receive_updates=False, request_retries=0,
+                            connection_retries=0, auto_reconnect=False)
+    cards = []
+    try:
+        await client.connect()
+        if getattr(await client.get_me(), "id", None) != owner_id:
+            raise RuntimeError("Нужно проверить подключение Telegram этого кабинета.")
+        for uid, handle in page:
+            try:
+                user = await client.get_entity(handle)
+                if (not _available_person(user) or user.id != uid
+                        or user.username.casefold() != handle.casefold()):
+                    continue
+                activity = storage._activity_record(user.status)
+                if storage._activity_tier(activity) is None:
+                    continue
+                full = await client(GetFullUserRequest(user))
+            except FloodWaitError:
+                raise
+            except (ValueError, RPCError):
+                continue
+            bio = str(getattr(full.full_user, "about", "") or "")
+            if risk_signal(bio) or COMPETITOR.search(bio):
+                continue
+            evidence = _attributed_activity(activities, bio, profile=True,
+                                            name=_person_name(user), username=handle)
+            if not evidence:
+                continue
+            card = _build_card(user, {"chat_id": 0, "title": "Публичный профиль Telegram"}, evidence)
+            card.pop("source_chat_id")
+            card.pop("source_chat_title")
+            cards.append({**card, **activity, "source_type":"telegram_contacts", "is_owner_contact":True})
+            if len(cards) >= limit:
+                return cards, uid
+        return cards, page[-1][0]
+    finally:
+        await client.disconnect()
+
+
+def prepare_public_contacts(owner_id, *, desired_count, reserve_target=0, exclude_ids=()):
+    from marketing_audience_chat import approved_neonia_project_portrait
+    from neona_inbound_draft import excluded_telegram_contacts
+    from neonia_daily_source import owner_source
+    from neonia_pilot_daily import _save_telegram_wait
+    from telegram_stories_ui import _load_session
+    state, version = storage._workspace_state(owner_id)
+    if not version or owner_source(state)[0] != "contacts":
+        raise RuntimeError("Источник изменился.")
+    activities = _approved_activities(approved_neonia_project_portrait(owner_id))
+    if not activities:
+        raise RuntimeError("Нет подтверждённых признаков аудитории для поиска.")
+    excluded = (set(exclude_ids) | {owner_id} | storage._known_contact_ids(state)
+                | storage._sent_ids(state) | storage._blocked_ids(state)
+                | excluded_telegram_contacts(owner_id, storage._sb_get))
+    progress = dict(state.get("source_progress") or {})
+    key = "morning_public_contacts"
+    cursor = int(progress.get(key) or 0)
+    pool = _public_handles(state, excluded)
+    page = [entry for entry in pool if entry[0] > cursor][:MEMBER_PAGE]
+    today = datetime.now(timezone.utc).date().isoformat()
+    if not page and progress.get("public_contacts_day") != today:
+        page = pool[:MEMBER_PAGE]
+    if not page:
+        raise RuntimeError("В сохранённом источнике нет новых публичных профилей.")
+    _find_telegram_wait(owner_id, datetime.now(timezone.utc))
+    try:
+        cards, last = asyncio.run(asyncio.wait_for(_public_contact_cards(
+            owner_id, _load_session(owner_id), page, activities, min(5, desired_count)), 55))
+    except FloodWaitError as exc:
+        _save_telegram_wait(owner_id, exc.seconds)
+        raise RuntimeError("Telegram временно приостановил чтение.") from None
+    progress["public_contacts_day"] = today
+    progress[key] = last
+    state["source_progress"] = progress
+    state["candidates"] = storage._merge_candidate_results(state.get("candidates") or [], cards)
+    if not storage._sb_patch("agency_workspace_states", {
+        "telegram_id": f"eq.{owner_id}", "updated_at": f"eq.{version}",
+    }, {"encrypted_state": storage._encrypt_json(state), "updated_at": datetime.now(timezone.utc).isoformat()}):
+        raise RuntimeError("Сохранение карточек не подтверждено.")
+    return {"ok": True, "source_mode":"contacts", "source_signature":source_signature("contacts"),
+            "candidate_ids":[c["telegram_id"] for c in cards],
+            "message":f"Подтверждено по открытым профилям в порции: {len(cards)}."}
