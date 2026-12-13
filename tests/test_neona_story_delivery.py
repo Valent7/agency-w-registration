@@ -288,7 +288,7 @@ def test_daily_radar_continues_after_empty_filtered_page():
     assert result == "Доступная лента исчерпана. Готовых комментариев: 0 из 5."
 
 
-def test_story_radar_records_author_rejection_reasons_without_restoring_them():
+def test_story_radar_separates_first_outreach_from_story_replies():
     owner = pilot.PILOT_OWNER
     items = [{"telegram_id": i, "story_id": 8} for i in range(1, 6)]
     reasons = {}
@@ -298,11 +298,8 @@ def test_story_radar_records_author_rejection_reasons_without_restoring_them():
          patch.object(drafts.storage, "_sb_get", return_value=[{"result": {"recipient": 4}}]):
         eligible = drafts._eligible_story_authors(owner, items, rejections=reasons)
 
-    assert eligible == [items[-1]]
-    assert reasons == {
-        "blocked_author": 1, "previous_outreach": 1, "previously_shown_candidate": 1,
-        "existing_story_delivery_record": 1,
-    }
+    assert eligible == [items[1], items[2], items[4]]
+    assert reasons == {"blocked_author": 1, "recent_story_reply": 1}
 
 
 def test_manual_story_media_fallback_and_public_boundaries():
@@ -324,3 +321,44 @@ def test_manual_radar_reports_the_actual_rejection_counts():
          patch.object(drafts,"working_story_replies",return_value=[]), \
          patch.object(drafts,"prepare_selected_replies"),patch.object(drafts,"_scan_next_stories",return_value=batch):
         assert "исключённые авторы — 1" in drafts._search_and_prepare_replies(pilot.PILOT_OWNER)
+
+
+def test_recent_legacy_and_exact_replies_and_closed_contacts():
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=31)).isoformat()
+    recent = (now - timedelta(days=29)).isoformat()
+    items = [{"telegram_id": i, "story_id": 11} for i in range(1,10)]
+    state = {"sent_log":[{"kind":"story_reply","telegram_id":4,"story_id":10,"sent_at":recent},
+                         {"kind":"first_message","telegram_id":6,"sent_at":recent}],
+             "story_rotation_history":[{"action":"dismissed","story_id":11,"telegram_id":7}]}
+    def read(table,params):
+        if table == "agency_dialog_states":
+            return [{"contact_telegram_id":5, "context":{"contact_boundary":"owner_only"}},
+                    {"contact_telegram_id":8, "context":{"story_reply_sent_at":recent}}]
+        return [{"status":"Выполнено", "result":{"recipient":uid,"story_id":sid,"sent_at":at}}
+                for uid,sid,at in [(1,10,old),(2,10,recent),(3,11,old)]]
+    with patch.object(drafts.storage,"_workspace_state",return_value=(state,None)), \
+         patch.object(drafts.storage,"_sb_get",side_effect=read):
+        assert [x["telegram_id"] for x in drafts._eligible_story_authors(22,items)] == [1,6,9]
+
+
+def test_better_public_signal_outranks_relationship_and_feed_order():
+    items = [{"telegram_id":1,"caption":"Привет"},
+             {"telegram_id":2,"caption":"Сетевой бизнес"},
+             {"telegram_id":3,"caption":"Я предприниматель в сетевом бизнесе","contact":True}]
+    ranked = drafts._rank_stories(items, {"summary":"сетевой бизнес"}, [])
+    assert [x["telegram_id"] for x in ranked] == [3,2,1]
+    assert ranked[-1]["audience_rank"] == 0
+    assert all(x["audience_rank"] == 0 for x in drafts._rank_stories(items, None, []))
+
+
+def test_later_page_precedes_paid_analysis():
+    pages = [{"next_state":"next","recommendations":[{"telegram_id":1,"story_id":1}]},
+             {"next_state":None,"recommendations":[{"telegram_id":2,"story_id":1,"audience_rank":8}]}]
+    with patch.object(drafts,"load_story_reply_topics",return_value={}), \
+         patch.object(drafts,"working_story_replies",return_value=[]), \
+         patch.object(drafts,"prepare_selected_replies") as prepare, \
+         patch.object(drafts,"_scan_next_stories",side_effect=pages):
+        drafts._search_and_prepare_replies(pilot.PILOT_OWNER)
+    prepare.assert_called_once()
+    assert prepare.call_args.kwargs["items"][0]["telegram_id"] == 2

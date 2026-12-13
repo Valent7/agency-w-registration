@@ -1561,6 +1561,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                     st.rerun()
             if username:
                 st.caption(f"@{username}")
+            if pilot_owner and item.get("audience_reason"):
+                st.caption(item["audience_reason"])
             if item.get("preview_b64"):
                 try:
                     st.image(base64.b64decode(item["preview_b64"]), width=360)

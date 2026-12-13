@@ -155,54 +155,116 @@ def dismissed_story_ids(history):
 
 
 def _eligible_story_authors(owner_id, items, *, rejections=None):
+    from datetime import timedelta
     from neona_story_delivery import SEND_TASK
-    from neonia_delegation_policy import PILOT_OWNER
-    from stagirite_center import get_all_shown_candidate_ids_for_stagirite
-
+    from neona_telegram_contact_boundaries import contact_excluded
+    from telegram_stories_ui import _parse_iso_datetime, AUTHOR_COOLDOWN_DAYS
     if not items:
-        return items
-    state, _ = storage._workspace_state(owner_id)
-    sent = storage._sent_ids(state)
-    blocked = storage._blocked_ids(state)
-    shown = set(get_all_shown_candidate_ids_for_stagirite(owner_id))
-    dismissed = dismissed_story_ids(state.get("story_rotation_history", []))
-
-    def reject(reason):
-        if rejections is not None:
-            rejections[reason] = rejections.get(reason, 0) + 1
-
-    available = []
-    for item in items:
-        author = int(item["telegram_id"])
-        if author in blocked:
-            reject("blocked_author")
-        elif author in sent:
-            reject("previous_outreach")
-        elif author in shown:
-            reject("previously_shown_candidate")
-        elif (author, int(item["story_id"])) in dismissed:
-            reject("dismissed_story")
-        else:
-            available.append(item)
-    if not available:
         return []
-    recipients = ",".join(sorted({str(int(item["telegram_id"])) for item in available}))
-    receipts = storage._sb_get(TASK_TABLE, {
-        "owner_telegram_id": f"eq.{owner_id}",
-        "task_kind": f"eq.{SEND_TASK}",
-        "result->>recipient": f"in.({recipients})",
-        "select": "result",
-    })
-    processed = {int(row["result"]["recipient"]) for row in receipts}
+    state, _ = storage._workspace_state(owner_id)
+    blocked = storage._blocked_ids(state) | {int(owner_id)}
+    history = state.get("story_rotation_history") or []
+    excluded_pairs = dismissed_story_ids(history)
+    recent = set()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=AUTHOR_COOLDOWN_DAYS)
+
+    def record(uid, sid, timestamp):
+        if str(sid).isdigit():
+            excluded_pairs.add((uid, int(sid)))
+        when = _parse_iso_datetime(timestamp)
+        if not when or when >= cutoff:
+            recent.add(uid)
+
+    for event in [*history, *(state.get("sent_log") or [])]:
+        if not isinstance(event, dict) or not str(event.get("telegram_id")).isdigit():
+            continue
+        if event.get("action") == "replied" or event.get("kind") == "story_reply":
+            record(int(event["telegram_id"]), event.get("story_id"),
+                   event.get("story_sent_at") or event.get("sent_at") or event.get("at"))
+    ids = sorted({int(item["telegram_id"]) for item in items})
+    for start in range(0, len(ids), 80):
+        recipients = ",".join(map(str, ids[start:start+80]))
+        owner = {"owner_telegram_id": f"eq.{int(owner_id)}"}
+        dialogs = storage._sb_get("agency_dialog_states", {
+            **owner, "contact_telegram_id": f"in.({recipients})",
+            "select": "contact_telegram_id,stage,context",
+        })
+        for row in dialogs:
+            if not row.get("contact_telegram_id"):
+                continue
+            uid = int(row["contact_telegram_id"])
+            ctx = row.get("context") or {}
+            if contact_excluded(row, uid):
+                blocked.add(uid)
+            if ctx.get("story_reply_sent_at") or ctx.get("activated_by") == "telegram_story_reply":
+                record(uid, ctx.get("story_id"), ctx.get("story_reply_sent_at"))
+        receipts = storage._sb_get(TASK_TABLE, {
+            **owner, "task_kind": f"eq.{SEND_TASK}", "result->>recipient": f"in.({recipients})",
+            "select": "result,status", "order": "created_at.desc",
+        })
+        for row in receipts:
+            info = row["result"]
+            record(int(info["recipient"]), info.get("story_id"),
+                   info.get("sent_at") if row.get("status") == "Выполнено" else None)
     eligible = []
-    for item in available:
-        if int(item["telegram_id"]) in processed:
-            reject("existing_story_delivery_record")
-        else:
+    for item in items:
+        uid = int(item["telegram_id"])
+        reason = None
+        if uid in blocked or contact_excluded({}, uid):
+            reason = "blocked_author"
+        elif (uid,int(item["story_id"])) in excluded_pairs:
+            reason = "dismissed_or_answered"
+        elif uid in recent:
+            reason = "recent_story_reply"
+        if reason is None:
             eligible.append(item)
+        elif rejections is not None:
+            rejections[reason] = rejections.get(reason, 0) + 1
     return eligible
 
 
+def _rank_stories(items, approved, cards):
+    import re
+    from neonia_selected_source import _approved_activities, _attributed_activity, _normalized, COMPETITOR
+    activities = _approved_activities(approved)
+    profiles = {int(c["telegram_id"]): c for c in cards if isinstance(c, dict)
+                and str(c.get("telegram_id")).isdigit() and c.get("business_evidence")
+                and c.get("public_info") and c.get("profile_url")}
+    ranked = []
+    for item in items:
+        card = profiles.get(int(item["telegram_id"]), {})
+        caption = item.get("caption") or ""
+        public = card.get("public_info") or ""
+        if COMPETITOR.search(caption + " " + public) or card.get("ai_provider_or_expert"):
+            continue
+        best, label = 0, "По открытым данным совпадение с ЦА не подтверждено"
+        for activity in activities:
+            priority = 2 if activity[0] == "Сетевой бизнес" else 1
+            if _attributed_activity([activity], caption, username=item.get("username") or ""):
+                rank, source = 6 + priority, "В подписи автор описывает свою деятельность"
+            elif card.get("audience_segment") == activity[0] and re.search(
+                    rf"\b(?:{activity[1]}|{activity[2]})\b", _normalized(public)):
+                rank, source = 4 + priority, "Есть открытые сведения о занятии автора"
+            elif re.search(rf"\b(?:{activity[1]}|{activity[2]})\b", _normalized(caption)):
+                rank, source = priority, "Совпадает тема Story, занятие не подтверждено"
+            else:
+                continue
+            if rank > best:
+                best, label = rank, f"{source} · {activity[0]}"
+        ranked.append({**item, "audience_rank": best, "audience_reason": label})
+    return sorted(ranked, key=lambda item: -item["audience_rank"])
+
+
+def _prioritize(owner_id, items):
+    from marketing_audience_chat import approved_neonia_project_portrait
+    if not items:
+        return []
+    try:
+        approved = approved_neonia_project_portrait(owner_id)
+    except Exception:
+        approved = None
+    state, _ = storage._workspace_state(owner_id)
+    return _rank_stories(items, approved, state.get("candidates") or [])
 
 
 def _story_set(owner_id, items):
@@ -241,7 +303,7 @@ def present_story_selection(owner_id, items):
             continue
         if author not in selected or (draft.get("reply") and not selected[author]["draft"].get("reply")):
             selected[author] = {**item, "draft": draft}
-    return sorted(selected.values(), key=lambda item: not bool(item["draft"].get("reply")))[:5]
+    return sorted(selected.values(), key=lambda item: (not bool(item["draft"].get("reply")), -item.get("audience_rank", 0)))[:5]
 
 
 def daily_story_comment_totals(owner_id, now):
@@ -391,26 +453,15 @@ def _search_and_prepare_replies(owner_id):
     from collections import Counter
     rejected = Counter()
 
+    if len(working_story_replies(owner_id, items)) >= 5:
+        return "Готовы пять актуальных комментариев."
     while True:
-        ready = len(working_story_replies(owner_id, items))
-        if ready >= 5:
-            return "Готовы пять актуальных комментариев."
-        try:
-            prepare_selected_replies(owner_id, report_block=True, items=items)
-        except StoryPreparationUnavailable:
-            # Preserve the free radar even when comment preparation is blocked.
-            if len(present_story_selection(owner_id, items)) < 5:
-                _scan_next_stories(owner_id, items, cursor)
-            raise
-        ready = len(working_story_replies(owner_id, items))
-        if ready >= 5:
-            return "Готовы пять актуальных комментариев."
-
         batch = _scan_next_stories(owner_id, items, cursor)
         rejected.update(batch.get("rejection_reasons", {}))
         items = [*items, *batch["recommendations"]]
         cursor = batch["next_state"]
         if not cursor or cursor in seen:
+            items = sorted(items, key=lambda item: -item.get("audience_rank", 0))
             prepare_selected_replies(owner_id, report_block=True, items=items)
             ready = len(working_story_replies(owner_id, items))
             if ready >= 5:
@@ -419,7 +470,7 @@ def _search_and_prepare_replies(owner_id):
                 return f"Telegram не продвинул позицию ленты. Готовых комментариев: {ready} из 5."
             reasons = {"blocked_author": "исключённые авторы", "previous_outreach": "прежние сообщения",
                        "previously_shown_candidate": "уже предложенные кандидаты",
-                       "dismissed_story": "удалённые Stories", "existing_story_delivery_record": "прошлые ответы",
+                       "dismissed_or_answered": "удалённые Stories или уже был ответ", "existing_story_delivery_record": "прошлые ответы",
                        "missing_public_link_or_expiry": "нет ссылки или срока", "no_meaningful_caption": "нет содержания",
                        "advertisement_only": "реклама", "recent_story_reply": "недавние ответы на Stories"}
             details = ", ".join(f"{reasons.get(k, 'другие исключения')} — {v}" for k, v in rejected.items() if v)

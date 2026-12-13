@@ -142,9 +142,10 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
             recommendations.append(item)
         else:
             rejections[reason] = rejections.get(reason, 0) + 1
-    from neona_story_drafts import _eligible_story_authors
+    from neona_story_drafts import _eligible_story_authors, _prioritize
 
     eligible = _eligible_story_authors(owner_id, recommendations, rejections=rejections)
+    eligible = _prioritize(owner_id, eligible)
     result = {
         "day": now.astimezone(BERLIN).date().isoformat(),
         "target": 5, "recommendations": eligible,
