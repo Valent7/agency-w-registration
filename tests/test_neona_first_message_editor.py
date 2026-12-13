@@ -179,12 +179,13 @@ def test_rewrite_discards_pitch_for_written_or_transcribed_instruction():
         assert "Иван" in source and "Анны" in source
         assert "рутин" not in source and "занимаетесь" not in source
         assert request in task and "Только короткое знакомство" in task
+        assert "сохрани его дословно" in task and "помощница руководителя" not in task
 
 
 def test_repetitions_and_disguised_pitch_cannot_pass_as_a_change():
     import pytest
     original = "Олег, здравствуйте! Я Неона. Я помогаю сокращать рутину. Чем вы занимаетесь?"
-    for wrong in (original, original.replace("Я помогаю", "Помогаю"),
+    for wrong in ("Я Неона, ИИ-помощница руководителя. Познакомимся?", original, original.replace("Я помогаю", "Помогаю"),
                   "Я Неона. Хотите сэкономить время?", "Я Неона. Чем вы занимаетесь?",
                   "Я Неона. Познакомимся? Чем увлекаетесь?", "Я Неона. Вот https://example.org"):
         with pytest.raises(RuntimeError):
