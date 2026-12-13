@@ -388,6 +388,8 @@ def _search_and_prepare_replies(owner_id):
     today = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
     cursor = prior.get("next_state") if prior.get("day") == today else None
     seen = {cursor}
+    from collections import Counter
+    rejected = Counter()
 
     while True:
         ready = len(working_story_replies(owner_id, items))
@@ -405,6 +407,7 @@ def _search_and_prepare_replies(owner_id):
             return "Готовы пять актуальных комментариев."
 
         batch = _scan_next_stories(owner_id, items, cursor)
+        rejected.update(batch.get("rejection_reasons", {}))
         items = [*items, *batch["recommendations"]]
         cursor = batch["next_state"]
         if not cursor or cursor in seen:
@@ -414,7 +417,14 @@ def _search_and_prepare_replies(owner_id):
                 return "Готовы пять актуальных комментариев."
             if cursor or batch.get("pagination_stalled"):
                 return f"Telegram не продвинул позицию ленты. Готовых комментариев: {ready} из 5."
-            return f"Доступная лента исчерпана. Готовых комментариев: {ready} из 5."
+            reasons = {"blocked_author": "исключённые авторы", "previous_outreach": "прежние сообщения",
+                       "previously_shown_candidate": "уже предложенные кандидаты",
+                       "dismissed_story": "удалённые Stories", "existing_story_delivery_record": "прошлые ответы",
+                       "missing_public_link_or_expiry": "нет ссылки или срока", "no_meaningful_caption": "нет содержания",
+                       "advertisement_only": "реклама", "recent_story_reply": "недавние ответы на Stories"}
+            details = ", ".join(f"{reasons.get(k, 'другие исключения')} — {v}" for k, v in rejected.items() if v)
+            message = f"Доступная лента исчерпана. Готовых комментариев: {ready} из 5."
+            return message + (f" Пропущено за проход: {details}." if details else "")
         seen.add(cursor)
 
 

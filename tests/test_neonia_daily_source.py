@@ -439,16 +439,17 @@ def test_selected_source_lock_blocks_second_executor_until_release():
         assert "result->>token" in patch_row.call_args.args[1]
 
 
-def test_free_morning_keeps_stories_when_partner_search_fails():
+def test_morning_never_triggers_stories_on_telegram_failure():
     from unittest.mock import patch
     import neonia_pilot_daily as pilot
 
-    with patch("neona_story_drafts.run_daily_stories", return_value={"found": 3, "ready": 0}), \
+    with patch("neona_story_drafts.run_daily_stories", side_effect=AssertionError) as radar, \
          patch("stagirite_center.ensure_weekly_candidates_for_neona", side_effect=TimeoutError), \
          patch.object(pilot.telegram, "_workspace_state", side_effect=AssertionError("paid draft stage")):
         report = pilot._director_morning_results()
         assert report["partners"]["ok"] is False
-        assert report["stories"]["found"] == 3
+        radar.assert_not_called()
+        assert "stories" not in report
         assert report["status"] == "partial"
 
 

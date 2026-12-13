@@ -154,9 +154,9 @@ class StoryDeliveryTest(unittest.TestCase):
              patch.object(drafts.storage, "_decrypt_json", side_effect=lambda value: value), \
              patch.object(delivery, "send_story_reply", AsyncMock()) as send:
             app.run()
-            controls = ["Сохранить время", "Добрать сейчас", "Найти 5 Stories"]
+            controls = ["Найти 5 Stories"]
             self.assertEqual([button.label for button in app.button], controls)
-            app.button[2].click().run()
+            app.button[0].click().run()
             self.assertFalse(app.exception)
             search.assert_awaited_once()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
@@ -303,3 +303,24 @@ def test_story_radar_records_author_rejection_reasons_without_restoring_them():
         "blocked_author": 1, "previous_outreach": 1, "previously_shown_candidate": 1,
         "existing_story_delivery_record": 1,
     }
+
+
+def test_manual_story_media_fallback_and_public_boundaries():
+    now = datetime.now(timezone.utc)
+    def story(key, caption, public=True):
+        return SimpleNamespace(id=key, caption=caption, public=public, date=now,
+                               expire_date=now + timedelta(hours=1), media=SimpleNamespace(photo=True))
+    private, photo, text = story(1,"",False), story(2,""), story(3,"Собрали команду")
+    ad = story(4,"Пишите мне в личку!")
+    assert ui._public_story_choice([private,ad,photo],123,set(),True) == (photo,True)
+    assert ui._public_story_choice([private,ad,photo],123,set(),False) == (None,False)
+    assert ui._public_story_choice([photo,text],123,set(),True) == (text,False)
+    assert ui._public_story_choice([photo],123,{ui._story_key(123,2)},True) == (None,False)
+
+
+def test_manual_radar_reports_the_actual_rejection_counts():
+    batch = {"recommendations": [], "next_state":None, "rejection_reasons":{"blocked_author":1}}
+    with patch.object(drafts,"load_story_reply_topics",return_value={}), \
+         patch.object(drafts,"working_story_replies",return_value=[]), \
+         patch.object(drafts,"prepare_selected_replies"),patch.object(drafts,"_scan_next_stories",return_value=batch):
+        assert "исключённые авторы — 1" in drafts._search_and_prepare_replies(pilot.PILOT_OWNER)

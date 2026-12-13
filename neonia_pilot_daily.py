@@ -122,7 +122,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         feed = asyncio.run(asyncio.wait_for(fetch_telegram_story_feed(
             owner_id, limit=500, excluded_story_keys=set(excluded),
             excluded_author_ids=excluded_telegram_contacts(owner_id, telegram._sb_get),
-            public_captions_only=True, max_pages=3, start_state=cursor,
+            public_captions_only=True, include_public_media=True, max_pages=3, start_state=cursor,
         ), timeout=45))
     except FloodWaitError as exc:
         _save_telegram_wait(owner_id, exc.seconds)
@@ -134,7 +134,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         reason = None
         if not item["story_url"] or not item["expire_date"]:
             reason = "missing_public_link_or_expiry"
-        elif not re.search(r"[^\W\d_]", caption):
+        elif not item.get("media_only") and not re.search(r"[^\W\d_]", caption):
             reason = "no_meaningful_caption"
         elif is_ad_only_caption(caption):
             reason = "advertisement_only"
@@ -287,7 +287,7 @@ def _run_telegram():
     ) if key in result}
 
 
-CHANNELS = {"vk": _run_vk, "telegram": _run_telegram, "stories": _run_daily_stories}
+CHANNELS = {"vk": _run_vk, "telegram": _run_telegram}
 
 
 def run_once(channel="all"):
@@ -367,21 +367,15 @@ def run_director_morning(now=None):
 
 
 def _director_morning_results():
-    from neona_story_drafts import run_daily_stories
     from stagirite_center import ensure_weekly_candidates_for_neona
 
     try:
         partners = ensure_weekly_candidates_for_neona(PILOT_OWNER, force_prepare=True, morning=True)
     except Exception as exc:
         partners = {"ok": False, "message": f"Поиск партнёров прерван ({type(exc).__name__})."}
-    try:
-        stories = run_daily_stories(PILOT_OWNER)
-    except Exception as exc:
-        stories = {"reason": f"Радар Stories прерван ({type(exc).__name__})."}
-    return {
-        "status": "completed" if partners.get("complete") and stories.get("found") == 5 else "partial",
-        "partners": partners, "stories": stories,
-    }
+    return {"status": "completed" if partners.get("complete") else "partial",
+            "partners": partners}
+
 
 
 def run_director_free_check():

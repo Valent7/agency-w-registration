@@ -491,6 +491,28 @@ def _story_rotation_exclusions(owner_id: int) -> tuple[set[str], set[int]]:
     return story_keys, cooldown_authors
 
 
+def _public_story_choice(stories, uid, excluded, include_media):
+    """Prefer a usable public caption, then a public photo or short video."""
+    from neona_story_quality import is_ad_only_caption
+    fallback = None
+    for story in stories:
+        if (not getattr(story, "public", False) or not _story_expire_date(story)
+                or not _story_date(story) or _story_key(uid, int(story.id)) in excluded):
+            continue
+        caption = str(getattr(story, "caption", "") or "").strip()
+        if is_ad_only_caption(caption):
+            continue
+        if re.search(r"[^\W\d_]", re.sub(r"https?://\S+|[@#]\w+", "", caption)):
+            return story, False
+        media = getattr(story, "media", None)
+        doc = getattr(media, "document", None)
+        if include_media and fallback is None and (getattr(media, "photo", None) or (
+                str(getattr(doc, "mime_type", "")).startswith("video/")
+                and 0 < int(getattr(doc, "size", 0) or 0) <= 8 * 1024 * 1024)):
+            fallback = story
+    return fallback, fallback is not None
+
+
 async def fetch_telegram_story_feed(
     owner_id: int,
     *,
@@ -498,6 +520,7 @@ async def fetch_telegram_story_feed(
     excluded_story_keys: set[str] | None = None,
     excluded_author_ids: set[int] | None = None,
     public_captions_only: bool = False,
+    include_public_media: bool = False,
     max_pages: int = 100,
     start_state: str | None = None,
     dedicated_session: str | None = None,
@@ -620,18 +643,13 @@ async def fetch_telegram_story_feed(
                 reverse=True,
             )
 
+            media_only = False
             if public_captions_only:
-                from neona_story_quality import is_ad_only_caption
-                active_stories = [
-                    story for story in active_stories
-                    if getattr(story, "public", False) and str(getattr(story, "caption", "") or "").strip()
-                    and not is_ad_only_caption(str(story.caption))
-                    and _story_expire_date(story) and _story_date(story)
-                    and _story_key(uid, int(story.id)) not in excluded_story_keys
-                ]
-            if not active_stories:
-                continue
-            story = active_stories[0]
+                story, media_only = _public_story_choice(active_stories, uid, excluded_story_keys, include_public_media)
+                if story is None:
+                    continue
+            else:
+                story = active_stories[0]
             sid = int(getattr(story, "id"))
             key = _story_key(uid, sid)
 
@@ -644,7 +662,7 @@ async def fetch_telegram_story_feed(
             ).strip()
             observed_date = _story_date(story)
             if public_captions_only:
-                if not getattr(story, "public", False) or not caption or not observed_date:
+                if not getattr(story, "public", False) or (not caption and not media_only) or not observed_date:
                     continue
                 preview_b64, preview_mime, media_kind, video_frames, audio_transcript = "", "", "", [], ""
             else:
@@ -670,7 +688,7 @@ async def fetch_telegram_story_feed(
                     "username": username,
                     "story_id": sid,
                     "story_url": story_url,
-                    "caption": caption[:1500],
+                    "caption": caption[:1500], "media_only": media_only,
                     "media_kind": media_kind,
                     "preview_b64": preview_b64,
                     "preview_mime": preview_mime,
@@ -1392,8 +1410,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     from neonia_delegation_policy import PILOT_OWNER
     pilot_owner = owner_id == PILOT_OWNER
     st.markdown("### 🌿 Радар Stories Telegram")
-    from neonia_topup import render as render_topup
-    render_topup(st, owner_id, "stories")
+    st.caption("Поиск запускается только по кнопке. Сообщения автоматически не отправляются.")
     if pilot_owner:
         from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
         from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, load_story_reply_topics
@@ -1440,19 +1457,6 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         )
 
     if not pilot_owner:
-        from neonia_pilot_daily import load_story_reply_topics
-        from neona_story_drafts import present_story_selection
-        try:
-            morning = load_story_reply_topics(owner_id) or {}
-            current = present_story_selection(owner_id, morning.get("recommendations", [])) if morning else []
-            if morning:
-                st.caption(f"Утренняя подборка · актуальных авторов {len(current)}/5 · без автосообщений")
-            for number, item in enumerate(current, 1):
-                url = item.get("story_url", "")
-                if url.startswith("https://t.me/"):
-                    st.link_button(f"{number}. {item.get('name') or 'Открыть Story'}", url)
-        except Exception as exc:
-            st.warning(f"Утренняя подборка недоступна ({type(exc).__name__}).")
         cols = st.columns([2.2, 1])
         with cols[0]:
             if st.button(
