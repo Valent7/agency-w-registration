@@ -609,9 +609,11 @@ async def fetch_telegram_story_feed(
             )
 
             if public_captions_only:
+                from neona_story_quality import is_ad_only_caption
                 active_stories = [
                     story for story in active_stories
                     if getattr(story, "public", False) and str(getattr(story, "caption", "") or "").strip()
+                    and not is_ad_only_caption(str(story.caption))
                     and _story_expire_date(story) and _story_date(story)
                     and _story_key(uid, int(story.id)) not in excluded_story_keys
                 ]

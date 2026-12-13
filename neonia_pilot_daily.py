@@ -45,8 +45,23 @@ def load_daily_stories(owner_id):
 STORY_SCAN_TASK = "neonia_story_radar_scan"
 
 
+def morning_access(owner_id):
+    from agency_access_control import is_agency_access_revoked
+    owner_id = int(owner_id)
+    if owner_id <= 0 or is_agency_access_revoked(owner_id):
+        return False
+    if owner_id == PILOT_OWNER:
+        return True
+    key = {"telegram_id": f"eq.{owner_id}", "select": "status"}
+    members = telegram._sb_get("agency_members", key)
+    return any(str(m["status"]).strip("'") == "active" for m in members) and any(
+        p["status"] in ("confirmed", "legacy_active")
+        for p in telegram._sb_get("partner_activations", key)
+    )
+
+
 def load_story_reply_topics(owner_id):
-    if owner_id != PILOT_OWNER:
+    if not morning_access(owner_id):
         return None
     now = datetime.now(timezone.utc)
     rows = telegram._sb_get(TASK_TABLE, {
@@ -99,7 +114,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     from neona_story_quality import is_ad_only_caption
     import re
 
-    if owner_id != PILOT_OWNER:
+    if not morning_access(owner_id):
         raise TelegramStoriesError("Поиск Stories недоступен для этого кабинета.")
     now = datetime.now(timezone.utc)
     _find_telegram_wait(owner_id, now)
@@ -113,18 +128,28 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         _save_telegram_wait(owner_id, exc.seconds)
         raise
     recommendations = []
+    rejections = {}
     for item in feed["stories"]:
         caption = re.sub(r"https?://\S+|[@#]\w+", "", item["caption"])
-        if (item["story_url"] and item["expire_date"] and re.search(r"[^\W\d_]", caption)
-                and not is_ad_only_caption(caption)):
+        reason = None
+        if not item["story_url"] or not item["expire_date"]:
+            reason = "missing_public_link_or_expiry"
+        elif not re.search(r"[^\W\d_]", caption):
+            reason = "no_meaningful_caption"
+        elif is_ad_only_caption(caption):
+            reason = "advertisement_only"
+        if reason is None:
             recommendations.append(item)
+        else:
+            rejections[reason] = rejections.get(reason, 0) + 1
     from neona_story_drafts import _eligible_story_authors
 
-    eligible = _eligible_story_authors(owner_id, recommendations)
+    eligible = _eligible_story_authors(owner_id, recommendations, rejections=rejections)
     result = {
         "day": now.astimezone(BERLIN).date().isoformat(),
         "target": 5, "recommendations": eligible,
         "excluded_after_scan": len(recommendations) - len(eligible),
+        "rejection_reasons": rejections,
         "pages": feed["pages"], "active_stories": feed["active_stories"],
         "excluded_authors": feed["excluded_authors"],
         "duplicate_stories": feed["duplicate_stories"],
@@ -272,10 +297,11 @@ def run_once(channel="all"):
     return {name: _channel(name, action, day) for name, action in actions.items()}
 
 
-def _run_filters(name, day):
-    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{PILOT_OWNER}:neonia:v85:{name}:{day}"))
+def _run_filters(name, day, owner_id=PILOT_OWNER, slot=0):
+    suffix = f":{slot}" if slot else ""
+    task_id = str(uuid5(NAMESPACE_URL, f"agency-w:{owner_id}:neonia:v85:{name}:{day}{suffix}"))
     return {
-        "id": f"eq.{task_id}", "owner_telegram_id": f"eq.{PILOT_OWNER}",
+        "id": f"eq.{task_id}", "owner_telegram_id": f"eq.{owner_id}",
         "task_kind": f"eq.{PILOT_RUN_TASK}",
     }
 
@@ -288,16 +314,16 @@ def load_daily_run(name):
     return None
 
 
-def _channel(name, action, day):
-    filters = _run_filters(name, day)
+def _channel(name, action, day, *, owner_id=PILOT_OWNER, slot=0):
+    filters = _run_filters(name, day, owner_id, slot)
     task_id = filters["id"].removeprefix("eq.")
     context = {
-        "channel": name, "day": day.isoformat(), "core_version": PILOT_CORE_VERSION,
+        "channel": name, "slot": slot, "day": day.isoformat(), "core_version": PILOT_CORE_VERSION,
         "commit": os.getenv("RENDER_GIT_COMMIT") or None,
     }
     try:
         claims = telegram._sb_post(TASK_TABLE, {
-            "id": task_id, "owner_telegram_id": PILOT_OWNER,
+            "id": task_id, "owner_telegram_id": owner_id,
             "assignment": f"Технический прогон Неонии v85: {name}",
             "task_kind": PILOT_RUN_TASK, "status": "В работе", "result": context,
         }, prefer="resolution=ignore-duplicates,return=representation")
@@ -341,7 +367,7 @@ def run_director_morning(now=None):
     return _channel("director_morning", _director_morning_results, local.date())
 
 
-def _director_morning_results(*, prepare_comments=True):
+def _director_morning_results(*, prepare_comments=True, owner_id=PILOT_OWNER):
     from neona_story_drafts import run_daily_stories
     from stagirite_center import ensure_weekly_candidates_for_neona
 
@@ -349,16 +375,16 @@ def _director_morning_results(*, prepare_comments=True):
         from neonia_selected_source import selected_chat_details
 
         def progress():
-            state, _ = telegram._workspace_state(PILOT_OWNER)
+            state, _ = telegram._workspace_state(owner_id)
             chat = selected_chat_details(state)
             key = str(chat["chat_id"]) if chat else ""
             positions = (state.get("source_progress") or {}).get("public_message_checkpoints") or {}
             return key, positions.get(key)
 
         partners = {}
-        for _ in range(12):
+        for _ in range(12 if owner_id == PILOT_OWNER else 3):
             before = progress()
-            partners = ensure_weekly_candidates_for_neona(PILOT_OWNER, force_prepare=True, morning=True)
+            partners = ensure_weekly_candidates_for_neona(owner_id, force_prepare=True, morning=True)
             after = progress()
             if (not partners.get("ok") or partners.get("complete") or after[0] != before[0]
                     or (after == before and not partners.get("candidate_ids"))):
@@ -368,13 +394,58 @@ def _director_morning_results(*, prepare_comments=True):
     except Exception as exc:
         partners = {"ok": False, "message": f"Поиск партнёров прерван ({type(exc).__name__})."}
     try:
-        stories = run_daily_stories(PILOT_OWNER, prepare_comments=prepare_comments)
+        stories = run_daily_stories(owner_id, prepare_comments=prepare_comments)
     except Exception as exc:
         stories = {"reason": f"Радар Stories прерван ({type(exc).__name__})."}
     return {
-        "status": "completed" if partners.get("complete") and stories.get("ready") == 5 else "partial",
+        "status": "completed" if partners.get("complete") and stories.get("ready" if prepare_comments else "found") == 5 else "partial",
         "partners": partners, "stories": stories,
     }
+
+
+def morning_cycle(now=None):
+    """Durable per-account attempts at 04:00, 04:45 and 05:30 Moscow."""
+    zone = ZoneInfo("Europe/Moscow")
+    local = (now or datetime.now(timezone.utc)).astimezone(zone)
+    minutes = (local.hour - 4) * 60 + local.minute
+    if not 0 <= minutes < 115:
+        return
+    slot = minutes // 45
+    day = local.date()
+    name = "director_morning"
+    rows = telegram._sb_get(TASK_TABLE, {
+        "task_kind": f"eq.{PILOT_RUN_TASK}", "result->>channel": f"eq.{name}",
+        "result->>day": f"eq.{day}", "select": "owner_telegram_id,result,status",
+    })
+    skip = {int(r["owner_telegram_id"]) for r in rows
+            if r["status"] == "В работе" or r["result"].get("status") == "completed"
+            or int(r["result"].get("slot", 0)) >= slot}
+    owners = [PILOT_OWNER]
+    try:
+        members = telegram._sb_get("agency_members", {"select": "telegram_id,status"})
+        owners.extend(int(m["telegram_id"]) for m in members
+                      if str(m["status"]).strip("'") == "active" and str(m.get("telegram_id")).isdigit())
+    except Exception as exc:
+        print(f"[StagiriteMorning] roster_error={type(exc).__name__}", flush=True)
+    for owner in dict.fromkeys(owners):
+        if owner in skip:
+            continue
+        if now is None and (datetime.now(zone) - local).total_seconds() >= 120:
+            break  # return to the watchdog, resume from persisted receipts
+        try:
+            if not morning_access(owner):
+                continue
+            def prepare(owner_id=owner):
+                sessions = telegram._sb_get("telegram_sessions", {
+                    "select": "telegram_id", "telegram_id": f"eq.{owner_id}", "limit": 1})
+                if not sessions:
+                    return {"status": "partial", "error": "telegram_session_missing"}
+                return _director_morning_results(owner_id=owner_id, prepare_comments=owner_id == PILOT_OWNER)
+            receipt = _channel(name, prepare, day, owner_id=owner, slot=slot)
+            if receipt.get("status") not in ("completed", "partial"):
+                print(f"[StagiriteMorning] outcome={receipt.get('status')}", flush=True)
+        except Exception as exc:
+            print(f"[StagiriteMorning] account_error={type(exc).__name__}", flush=True)
 
 
 def run_director_free_check():

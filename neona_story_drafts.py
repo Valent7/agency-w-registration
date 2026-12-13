@@ -144,17 +144,46 @@ def _generate(content, text_key, usage):
             "reply": str(value.get("reply") or "").strip()[:700]}
 
 
-def _eligible_story_authors(owner_id, items):
+def dismissed_story_ids(history):
+    return {
+        (int(event["telegram_id"]), int(event["story_id"]))
+        for event in history
+        if isinstance(event, dict) and event.get("action") == "dismissed"
+        and str(event.get("telegram_id", "")).isdigit()
+        and str(event.get("story_id", "")).isdigit()
+    }
+
+
+def _eligible_story_authors(owner_id, items, *, rejections=None):
     from neona_story_delivery import SEND_TASK
     from neonia_delegation_policy import PILOT_OWNER
     from stagirite_center import get_all_shown_candidate_ids_for_stagirite
 
-    if int(owner_id) != PILOT_OWNER or not items:
+    if not items:
         return items
     state, _ = storage._workspace_state(owner_id)
-    excluded = (storage._sent_ids(state) | storage._blocked_ids(state)
-                | set(get_all_shown_candidate_ids_for_stagirite(owner_id)))
-    available = [item for item in items if int(item["telegram_id"]) not in excluded]
+    sent = storage._sent_ids(state)
+    blocked = storage._blocked_ids(state)
+    shown = set(get_all_shown_candidate_ids_for_stagirite(owner_id))
+    dismissed = dismissed_story_ids(state.get("story_rotation_history", []))
+
+    def reject(reason):
+        if rejections is not None:
+            rejections[reason] = rejections.get(reason, 0) + 1
+
+    available = []
+    for item in items:
+        author = int(item["telegram_id"])
+        if author in blocked:
+            reject("blocked_author")
+        elif author in sent:
+            reject("previous_outreach")
+        elif author in shown:
+            reject("previously_shown_candidate")
+        elif (author, int(item["story_id"])) in dismissed:
+            reject("dismissed_story")
+        else:
+            available.append(item)
     if not available:
         return []
     recipients = ",".join(sorted({str(int(item["telegram_id"])) for item in available}))
@@ -165,7 +194,13 @@ def _eligible_story_authors(owner_id, items):
         "select": "result",
     })
     processed = {int(row["result"]["recipient"]) for row in receipts}
-    return [item for item in available if int(item["telegram_id"]) not in processed]
+    eligible = []
+    for item in available:
+        if int(item["telegram_id"]) in processed:
+            reject("existing_story_delivery_record")
+        else:
+            eligible.append(item)
+    return eligible
 
 
 
@@ -334,7 +369,13 @@ def _search_and_prepare_replies(owner_id):
         ready = len(working_story_replies(owner_id, items))
         if ready >= 5:
             return "Готовы пять актуальных комментариев."
-        prepare_selected_replies(owner_id, report_block=True, items=items)
+        try:
+            prepare_selected_replies(owner_id, report_block=True, items=items)
+        except StoryPreparationUnavailable:
+            # Preserve the free radar even when comment preparation is blocked.
+            if len(present_story_selection(owner_id, items)) < 5:
+                _scan_next_stories(owner_id, items, cursor)
+            raise
         ready = len(working_story_replies(owner_id, items))
         if ready >= 5:
             return "Готовы пять актуальных комментариев."
@@ -359,8 +400,10 @@ def run_daily_stories(owner_id, *, prepare_comments=False):
     from neonia_pilot_daily import TelegramSearchPaused
     from telegram_stories_ui import TelegramStoriesError
 
-    if owner_id != PILOT_OWNER:
-        return {"found": 0, "ready": 0, "reason": "Ежедневный запуск разрешён только кабинету Директора."}
+    from neonia_pilot_daily import morning_access
+    if not morning_access(owner_id):
+        return {"found": 0, "ready": 0, "reason": "Кабинет не активирован."}
+    prepare_comments = prepare_comments and owner_id == PILOT_OWNER
 
     try:
         from neonia_selected_source import selected_search_lock
@@ -373,9 +416,20 @@ def run_daily_stories(owner_id, *, prepare_comments=False):
             elif len(present_story_selection(owner_id, items)) >= 5:
                 reason = "Пять актуальных Stories уже сохранены."
             else:
-                batch = _scan_next_stories(owner_id, items, saved.get("next_state"))
-                reason = ("Поиск продолжится с сохранённой позиции ленты."
-                          if batch["next_state"] else "Доступная порция ленты проверена.")
+                from neonia_pilot_daily import BERLIN
+                cursor = saved.get("next_state") if saved.get("day") == datetime.now(BERLIN).date().isoformat() else None
+                seen = {cursor}
+                while True:
+                    batch = _scan_next_stories(owner_id, items, cursor)
+                    items = [*items, *batch["recommendations"]]
+                    cursor = batch.get("next_state")
+                    if len(present_story_selection(owner_id, items)) >= 5:
+                        reason = "Пять актуальных Stories сохранены."
+                        break
+                    if not cursor or cursor in seen or batch.get("pagination_stalled"):
+                        reason = "Лента исчерпана." if not cursor else "Telegram повторил страницу."
+                        break
+                    seen.add(cursor)
 
     except (TelegramSearchPaused, TelegramStoriesError, RuntimeError) as exc:
         reason = str(exc)

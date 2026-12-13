@@ -18,6 +18,11 @@ class StoryQualityTests(unittest.TestCase):
         self.assertFalse(is_ad_only_caption(""))
 
     def test_known_ad_is_skipped_before_reserving(self):
+        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({}, None)),
+                     patch.object(drafts.storage, "_sb_get", return_value=[]),
+                     patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[])):
+            stub.start()
+            self.addCleanup(stub.stop)
         item = {
             "telegram_id": 88, "story_id": 9, "username": "story_author",
             "caption": ADVERTISEMENT,
