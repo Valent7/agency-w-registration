@@ -228,3 +228,11 @@ def test_another_introduction_gets_a_different_opening_without_extra_calls():
     assert "Обычно люди" not in source
     assert "Не повторяй" in request and "Обычно люди" in request
     provider.assert_called_once()
+
+
+def test_recover_principal_from_original_only():
+    for name in ("Анны", "Валентины"):
+        original = f"Андрей, здравствуйте! Я Неона, секретарь-референт {name} в Агентстве W. Чем вы занимаетесь?"
+        reply = "Андрей, здравствуйте! Я Неона, ИИ-помощница. Познакомимся?"
+        assert editor.revise_draft(original, "Просто познакомься", Mock(return_value=reply)) == reply.replace("помощница.", f"помощница {name}.")
+        assert editor.revise_draft(original, "Просто познакомься без имени", Mock(return_value=reply)) == reply

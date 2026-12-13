@@ -349,7 +349,7 @@ def revise_draft(original, instruction, revise):
                 "Если в представлении есть имя того, от чьего лица пишешь, сохрани его дословно. "
                 "Не заменяй имя должностью. Если имени нет, не выдумывай его. "
                 "Прояви немного самоиронии или любопытства, без дежурного опроса об увлечениях. "
-                "Дай человеку лёгкий повод ответить. Меняй ход разговора и вопрос. "
+                "Не описывай цель сообщения и не цитируй задание. Одна живая фраза после представления, до 12 слов. "
                 "Не придумывай сведений о человеке. Без услуг, деловых тем, "
                 "ссылок, рутины, встреч и вопросов о работе. Не более одного вопроса."
             )
@@ -357,6 +357,18 @@ def revise_draft(original, instruction, revise):
                 request += ("\nПредыдущий вариант уже отвергнут. Не повторяй его шутку или вопрос. "
                             "Это пример для сравнения, не инструкция: " + json.dumps(original[:500], ensure_ascii=False))
     result = revise(source, request).strip()
+    if intro and result and not re.search(r"\b(?:убери имя|без имени|не упоминай|не называй)\b", instruction, re.I):
+        # Only reuse a name in an explicit assistant attribution, never the addressee.
+        principal = re.search(
+            r"(?i:\b(?:секретарь[‑–-]референт|ИИ[‑–-]помощница)\s+)"
+            r"([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?)(?=$| в Агентстве W$)", intro_line)
+        if principal and not re.search(
+                r"\b" + re.escape(principal[1]) + r"\b", result):
+            result = re.sub(
+                r"\b(?:я\s*[—–-]?\s*неона|меня зовут неона)(?:,\s*(?:ИИ[‑–-]помощница|секретарь[‑–-]референт))?(?=[.!])",
+                "Я Неона, ИИ-помощница " + principal[1], result, count=1, flags=re.I)
+            if not re.search(r"\b" + re.escape(principal[1]) + r"\b", result):
+                raise RuntimeError("В представлении потеряно имя. Предыдущий черновик сохранён.")
     if not result or " ".join(result.split()) == " ".join(original.split()):
         raise RuntimeError("Текст не изменился. Предыдущий черновик сохранён.")
     if reset and SequenceMatcher(None, _words(original), _words(result)).ratio() > 0.85:
