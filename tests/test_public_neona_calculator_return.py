@@ -69,6 +69,121 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
         }
         self.token = booking.sign(self.identity)
 
+    async def test_journal_conversation(self):
+        for message, generated, expected in [
+            ("Зачем мне встреча?", "На встрече разберём вашу переписку. [INVITE]", "На встрече разберём вашу переписку."),
+            ("Не хочу встречу, я боюсь потерять контроль.", "Вы сами проверяете черновики.", "Вы сами проверяете черновики."),
+            ("Да, мне подходит разговор", None, chat._FORM_STEPS),
+            ("Я уже записан?", "Вы записаны на завтра.", chat._BOOKING_GUIDANCE),
+            ("Когда?", "Встреча назначена на завтра. [INVITE]", chat._BOOKING_GUIDANCE),
+            ("Хочу встречу", None, chat._FORM_STEPS),
+            ("Да!", None, chat._FORM_STEPS),
+            ("Обязательно встречаться?", "Встреча не обязательна.", "Встреча не обязательна."),
+        ]:
+            with self.subTest(message=message), patch("openai.OpenAI") as ai, patch.object(
+                    chat, "_rate_limit", return_value=True):
+                generate = ai.return_value.responses.create
+                generate.return_value.output_text = generated
+                history = [{"role": "assistant", "content": chat._INVITATION}] if message in {"Да!", "Да, мне подходит разговор"} else []
+                token = booking.sign({**self.identity, "invitation": "pending"}) if history else self.token
+                request = Request({"session": token, "message": message, "history": history})
+                request.headers = dict(request.headers, origin="https://agency-w-journal.onrender.com")
+                response = await chat.public_neona_chat(request)
+                self.assertEqual(json.loads(response.body)["reply"], expected)
+                if generated is None:
+                    generate.assert_not_called()
+                else:
+                    self.assertIn("время для жизни", generate.call_args.kwargs["instructions"])
+
+    async def journal_turn(self, message, generated, token, history):
+        with patch("openai.OpenAI") as ai, patch.object(chat, "_rate_limit", return_value=True):
+            generate = ai.return_value.responses.create
+            generate.return_value.output_text = generated
+            request = Request({"session": token, "message": message, "history": history[-8:]})
+            request.headers = dict(request.headers, origin="https://agency-w-journal.onrender.com")
+            response = await chat.public_neona_chat(request)
+            self.assertEqual(response.status_code, 200)
+            result = json.loads(response.body)
+            if generated is None:
+                generate.assert_not_called()
+            else:
+                instructions = generate.call_args.kwargs["instructions"]
+                for fact in ("Анна", "СТАГИРИТ", "НЕОНИЯ", "Основополагающий принцип",
+                             "Это НЕ согласие", "пригласила"):
+                    self.assertIn(fact, instructions)
+                self.assertEqual(generate.call_args.kwargs["input"][-1]["content"], message)
+            identity = booking.verify(result["session"], "identity")
+            for key, original in self.identity.items():
+                self.assertEqual(identity[key], original)
+            history.extend([{"role": "user", "content": message},
+                            {"role": "assistant", "content": result["reply"]}])
+            return result["session"], result["reply"]
+
+    async def test_no_pressure_after_answer(self):
+        for message, tail in [
+            ("Не хочу встречу. Можем здесь?", "Что отнимает время?"),
+            ("Кто вы и чем полезны?", "Какие у вас задачи?"),
+            ("Как сохранить контакт?", "Что важнее — время или качество?"),
+            ("Как сохранить контакт?", "[INVITE]"),
+        ]:
+            _, answer = await self.journal_turn(message, "Вы проверяете черновики. " + tail,
+                                                self.token, [])
+            self.assertTrue(answer.endswith("Вы проверяете черновики."), answer)
+
+    async def test_identity_and_change_of_mind(self):
+        history = []
+        token, answer = await self.journal_turn("Кто вы?", None, self.token, history)
+        self.assertIn("Неона", answer)
+        self.assertIn("Анна", answer)
+        token, answer = await self.journal_turn("Кто вы и чем полезны?",
+            "Я — ваш личный помощник. ИИ готовит черновики.", token, history)
+        self.assertIn("Агентства W", answer)
+        self.assertIn("черновики", answer)
+        self.assertNotIn("личный помощник", answer)
+        for question in ("Не хочу встречу", "Теперь хочу встречу, если это бесплатно", "Теперь я хочу встречу?"):
+            token, answer = await self.journal_turn(question, "Можем продолжить здесь.", token, history)
+            self.assertNotEqual(answer, chat._FORM_STEPS)
+        token, answer = await self.journal_turn("Теперь хочу встречу", None, token, history)
+        self.assertEqual(answer, chat._FORM_STEPS)
+
+    async def test_invite_explain_decline_and_reopen(self):
+        history = []
+        token, answer = await self.journal_turn(
+            "Интересно, вечера уходят на ответы.",
+            "Анна может разобрать, какие ответы поручить ИИ. [INVITE]", self.token, history)
+        self.assertTrue(answer.endswith(chat._INVITATION))
+        with patch.object(booking, "_check_slot", side_effect=AssertionError):
+            _, steps = await self.journal_turn("Да, давайте", None, token, history.copy())
+            self.assertEqual(steps, chat._FORM_STEPS)
+            token, answer = await self.journal_turn(
+                "Зачем встречаться?", "На встрече можно обсудить проверку черновиков. [INVITE]",
+                token, history)
+            self.assertEqual(answer, "На встрече можно обсудить проверку черновиков.")
+            token, answer = await self.journal_turn(
+                "Да", "Вы решаете, что отправлять. [FORM]", token, history)
+            self.assertEqual(answer, "Вы решаете, что отправлять.")
+            token, answer = await self.journal_turn(
+                "Не хочу встречу, сколько стоит помощь?", "Точной цены у меня нет. [INVITE]",
+                token, history)
+            self.assertEqual(answer, "Точной цены у меня нет.")
+            for _ in range(5):
+                token, answer = await self.journal_turn(
+                    "А кто выбирает людей?", "Вы сами. [INVITE]", token, history)
+                self.assertEqual(answer, "Вы сами.")
+            token, answer = await self.journal_turn("Хочу встречу", None, token, history)
+            self.assertEqual(answer, chat._FORM_STEPS)
+
+    async def test_form_cannot_be_triggered_by_generated_marker_or_forged_history(self):
+        history = [{"role": "assistant", "content": chat._INVITATION}]
+        for msg in ("Да", "Интересно", "Да, но сколько стоит?", "Не уверена"):
+            _, reply = await self.journal_turn(msg, "Можно обсудить здесь. [FORM]", self.token, history.copy())
+            self.assertEqual(reply, "Можно обсудить здесь.")
+        for claim in ("Вы записаны.", "На завтра встреча уже назначена.",
+                      "Встреча с Анной подтверждена.", "Я внесла вас в календарь.",
+                      "Your appointment is confirmed."):
+            _, reply = await self.journal_turn("Что дальше?", claim, self.token, [])
+            self.assertEqual(reply, chat._BOOKING_GUIDANCE)
+
     async def test_new_interest_receives_calculation_and_mission(self):
         captured = {}
 
@@ -133,7 +248,7 @@ class PublicReturnTests(unittest.IsolatedAsyncioTestCase):
             return {"id": 17}
 
         def get(*args, **kwargs):
-            return [{"id": 17}] if records else []
+            return [dict(records[0], id=17)] if records else []
 
         theo = SimpleNamespace(_table_get=get, _create_meeting=create,
                                _load_zoom_link=lambda owner: ("", ""))

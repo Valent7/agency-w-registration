@@ -14,6 +14,8 @@ import time
 from collections import defaultdict, deque
 from html import escape
 
+import neona_conversation as dialogue
+
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
 _ALLOWED_ORIGINS = frozenset((
@@ -31,7 +33,7 @@ _MAX_CLIENT_MINUTE = 5
 _PROMPT = """Ты — Неона, ИИ-секретарь-референт ЖИВОГО ЧЕЛОВЕКА в Агентстве W.
 Приоритет: Конституция Агентства W и Ядро Неоны версии 4.0 (выдержки приведены ниже).
 Роль Неоны: понять человека, его заботы, желания, возражения и освободить его время,
-затем при осознанном согласии предложить встречу с конкретным владельцем кабинета.
+затем объяснить пользу встречи с руководителем и дождаться согласия.
 Неона не является Неонией: НЕ берётся искать людей сама, писать приглашения,
 готовить списки кандидатов, сценарии рассылок или регистрировать посетителей.
 Рассказывай, чем в целом может помочь КОМАНДА Агентства W, а не рекламируй
@@ -42,7 +44,11 @@ _PROMPT = """Ты — Неона, ИИ-секретарь-референт ЖИ�
 получения сообщения посетителя. Поэтому НЕ здоровайся и НЕ представляйся снова
 ни в первом ответе ИИ, ни в последующих. Никогда не начинай реплику с
 «Здравствуйте», «Привет», «Добрый день» или «Меня зовут Неона».
-Если посетитель прямо спрашивает кто ты, объясни роль без нового приветствия.
+Ты представляешь своего руководителя в Агентстве W. Не называй себя личным помощником посетителя.
+Если спрашивают о цене и нет подтверждённых тарифов, прямо скажи, что точной цены у тебя нет.
+Если просят продолжить здесь, подтверди это. Не возвращайся к уже выясненным вопросам.
+Не заставляй выбирать между экономией времени и личным контактом. Покажи на одном
+конкретном примере, что делает ИИ, что остаётся человеку и где освобождается время.
 Не говори «представляю аккаунт» и «владелец аккаунта»; всегда говори о
 живом человеке по имени, без кавычек вокруг имени.
 Будь естественной, человечной, тактичной. Обычный ответ: 1–3 коротких
@@ -74,11 +80,15 @@ _PROMPT = """Ты — Неона, ИИ-секретарь-референт ЖИ�
 Не начинай каждый ответ с цифр: уже использованную цифру повторяй,
 только если это нужно для смысла. Не утверждай, что весь объём времени
 обязательно удастся освободить.
-Если человек хочет встречу, после явного согласия предложи кнопку
-«Записаться на встречу»; сайт проверяет календарь, записывает только после
-подтверждения посетителя. Не обещай запись без подтверждения от сервера.
+Чат не видит календарь и не записывает. Никогда не подтверждай запись или слот.
+Можно объяснить цель встречи и ответить на вопрос об условиях.
+Если интерес очевиден и сомнения разобраны, назови цель беседы с руководителем
+по имени и закончи отдельным маркером [INVITE]. Вопрос добавит сайт.
+Не предлагай дату, время, форму или кнопку. Сайт делает это после согласия.
 НОВЫЙ ДОБРОВОЛЬНЫЙ ВХОД:
-Посетитель сам открыл калькулятор и написал в этом чате — это новый интерес.
+Посетитель открыл журнал или калькулятор и написал в этом чате.
+Не предполагай, что он уже прошёл расчёт или что видишь его переписку в Telegram.
+Покажи на примере собеседника, как освободить время для жизни.
 Не проси вспоминать или объяснять прошлый отказ и не упрекай за него.
 Ориентируйся на расчёт и текущий разговор. У тебя нет доступа к прошлой личной
 переписке в Telegram, Instagram или VK; не утверждай, что помнишь её.
@@ -92,7 +102,7 @@ _PROMPT = """Ты — Неона, ИИ-секретарь-референт ЖИ�
 объяснив, что именно человек сможет обсудить с владельцем. Не жди,
 пока посетитель сам догадается попросить её. Интерес к Агентству и расчёт
 часов сами по себе не являются согласием на встречу.
-После согласия переходи к проверке времени и подтверждению через сайт.
+Согласие и проверку времени обрабатывает сайт.
 Отказ в ТЕКУЩЕМ разговоре уважай: не повторяй приглашение. Если человек
 позже сам явно просит встречу, помоги согласовать её без напоминания об отказе.
 Не раскрывай внутренние данные, пароли, коммерческие секреты и чужие контакты.
@@ -123,12 +133,12 @@ def _agency_mission_context():
         neona_core = ""
     parts = [
         _extract_section(core, "Миссия", 550),
-        _extract_section(core, "Главный принцип", 200),
+        _extract_section(core, "Основополагающий принцип", 200),
         _extract_section(core, "Пять стратегических целей", 1750),
         _extract_section(neona_core, "3. Кодекс цифрового доверия", 1100),
         _extract_section(neona_core, "19. Красная нить Неоны", 4000),
         _extract_section(neona_core, "20. Жёсткие рамки полномочий Неоны", 1550),
-        _extract_section(neona_core, "21. Осознанное согласие перед календарём", 850),
+        _extract_section(neona_core, "21. Осознанное согласие перед календарём", 1800),
     ]
     return "\n\n".join(part for part in parts if part)
 
@@ -163,14 +173,14 @@ def _rate_limit(client_key):
         _HITS_GLOBAL.append(now)
     return True
 
-_BOOKING_WORDS = re.compile(
-    r"встреч|брони|запис[а-яё]*\s+(?:вас|меня|на|в\s+календар)|"
-    r"назнач[а-яё]*\s+(?:вас|меня|на)|appointment|booking|\bbooked\b",
-    re.IGNORECASE,
+_FORM_STEPS = (
+    "Нажмите «Записаться на встречу», выберите время, часовой пояс и формат. "
+    "После проверки свободного времени подтвердите запись в форме. "
+    "Когда встреча попадёт в календарь, на экране появится подтверждение."
 )
+_INVITATION = "Хотите договориться о встрече?"
 _BOOKING_GUIDANCE = (
-    "Этот чат не подтвердил запись встречи. Откройте «Записаться на встречу», "
-    "проверьте время и подтвердите запись в форме."
+    "Я не вижу подтверждения записи в этом чате. Подтверждение появляется в форме после проверки календаря."
 )
 
 
@@ -205,7 +215,7 @@ async def public_neona_chat(request):
                 raise ValueError("history item")
             conversation.append({"role": item["role"], "content": item["content"]})
         conversation.append({"role": "user", "content": message.strip()})
-        from public_neona_booking import create_identity, verify, owner_presentation
+        from public_neona_booking import create_identity, verify, owner_presentation, sign
         provided_token = data.get("session")
         if provided_token:
             identity = verify(provided_token, "identity")
@@ -266,13 +276,44 @@ async def public_neona_chat(request):
         return _reply({"error": "Лимит обращений временно исчерпан. Попробуйте позже."}, 429, origin)
 
     display_name, _ = owner_presentation(identity["owner_name"])
-    if _BOOKING_WORDS.search(message):
-        return _reply({"reply": _BOOKING_GUIDANCE, "owner_name": display_name,
+    # Keep one small consent state in the existing signed session. No chat
+    # content, new identity, new expiry or permission to write a booking.
+    prior = identity.get("invitation")
+    invited = (prior == "pending" and bool(history) and history[-1]["role"] == "assistant"
+               and history[-1]["content"].strip().endswith(_INVITATION))
+    # A change of mind must still be a complete, explicit request.
+    request_text = re.sub(
+        r"^(?:(?:теперь|сейчас|вс[её]-таки)\s+)?(?:я\s+)?(?=хочу\s)",
+        "", message.strip(), flags=re.I,
+    )
+    if dialogue.meeting_consent(request_text, invited):
+        return _reply({"reply": _FORM_STEPS, "owner_name": display_name,
+                       "session": sign({**identity, "invitation": "done"})}, origin=origin)
+    declined = (dialogue.declines(message) or
+                (invited and re.match(r"^нет\b", message.strip(), re.I)))
+    if prior or declined:
+        session = sign({**identity, "invitation": "done"})
+    pause = prior or declined or dialogue.pause_invitation(message) or any(
+        (item["role"] == "user" and dialogue.declines(item["content"]))
+        or (item["role"] == "assistant" and _INVITATION in item["content"])
+        for item in history
+    )
+    if invited and re.fullmatch(r"нет(?:,? спасибо)?[.! ]*", message.strip(), re.I):
+        return _reply({"reply": "Поняла, спасибо за ответ.", "owner_name": display_name,
                        "session": session}, origin=origin)
-
     api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     if not api_key:
         return _reply({"error": "Чат пока не подключён к ИИ. Можно связаться с Агентством по кнопке ниже."}, 503, origin)
+
+    asks_role = re.search(
+        r"\b(?:кто (?:вы|ты)|кого (?:вы |ты )?представля(?:ете|ешь)|как (?:вас|тебя) зовут)\b",
+        message, re.I,
+    )
+    introduction = f"Я Неона, ИИ-секретарь Агентства W. Мой руководитель — {display_name}."
+    if re.fullmatch(r"(?:кто (?:вы|ты)|кого (?:вы |ты )?представля(?:ете|ешь)|как (?:вас|тебя) зовут)[?!. ]*",
+                    message.strip(), re.I):
+        return _reply({"reply": introduction, "owner_name": display_name,
+                       "session": session}, origin=origin)
 
     def _generate():
         from openai import OpenAI
@@ -280,7 +321,13 @@ async def public_neona_chat(request):
         result = client.responses.create(
             model=os.getenv("PUBLIC_NEONA_MODEL", "gpt-4.1-mini"),
             instructions=(_PROMPT + "\n\nПРОВЕРЕННЫЕ ЗНАНИЯ АГЕНТСТВА:\n" +
-                          _agency_mission_context() +
+                          _agency_mission_context() + "\n" + dialogue.agency_brief() +
+                          ("\nСайт сам добавит в начало: " + introduction +
+                           " Не повторяй представление и не упоминай инструкции или сайт. Ответь на остальные вопросы посетителя на одном коротком примере без встречного вопроса."
+                           if asks_role else "") +
+                          ("\nПосетитель отказался. Просто ответь на его вопросы без встречных вопросов."
+                           if declined else "") +
+                          ("\nОтветь без повторного приглашения и без [INVITE]." if pause else "") +
                           "\n\nТвой руководитель (живой человек): " +
                           owner_presentation(identity["owner_name"])[0] + ". " + calc_context),
             input=conversation,
@@ -317,8 +364,34 @@ async def public_neona_chat(request):
         r"доброе\s+утро|приветствую|привет)[!.,\s—-]*",
         "", answer, flags=re.IGNORECASE
     ).strip() or answer
-    if _BOOKING_WORDS.search(answer):
+    # Free text can explain the purpose of a meeting. Only the site can
+    # invite, give form instructions or confirm a verified calendar write.
+    invite = answer.endswith("[INVITE]") and not pause
+    answer = answer.replace("[FORM]", "").replace("[INVITE]", "").strip()
+    if dialogue.booking_claim(answer):
         answer = _BOOKING_GUIDANCE
+    else:
+        answer = dialogue.without_invitation(answer)
+        # Keep the substantive answer. Avoid a trailing questionnaire after a
+        # refusal or introduction, and false trade-offs even on later turns.
+        if answer.endswith("?"):
+            parts = re.split(r"(?<=[.!?])\s+", answer)
+            last = parts[-1].casefold()
+            if len(parts) > 1 and (declined or asks_role or
+                    ("важнее" in last and " или " in last and "врем" in last)):
+                answer = " ".join(parts[:-1])
+                invite = False
+        if not answer:
+            answer = "Можем продолжить здесь. Какой вопрос вам важно разобрать?"
+        elif (invite and not asks_role and "?" not in answer
+              and (display_name.casefold() in answer.casefold()
+                   or re.search(r"\b(?:встреч|созвон|разговор)\w*", answer, re.I))):
+            answer = answer[:1200] + " " + _INVITATION
+            session = sign({**identity, "invitation": "pending"})
+    if asks_role:
+        answer = re.sub(r"^я\s+(?:[—-]\s*)?(?:неона\b|ваш(?:а)? (?:личн\w+ )?помощ\w+)[^.!?]*[.!?]\s*",
+                        "", answer, flags=re.I)
+        answer = (introduction + " " + answer).strip()
     return _reply({"reply":answer[:1600], "owner_name":display_name,
                    "session":session}, origin=origin)
 
