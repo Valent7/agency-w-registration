@@ -70,6 +70,11 @@ class StoryDeliveryTest(unittest.TestCase):
                 asyncio.run(ui._confirmed_story_reply_cursor(1, 456, 87, "Совпадает", self.now))
 
     def test_unapproved_or_unfunded_preparation_makes_no_paid_calls(self):
+        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({}, None)),
+                     patch.object(drafts.storage, "_sb_get", return_value=[]),
+                     patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[])):
+            stub.start()
+            self.addCleanup(stub.stop)
         with patch.dict(drafts.os.environ, {
             "NEONA_STORY_PREPARE_APPROVED_OWNER": "", "NEONA_OPENAI_API_KEY": "text",
             "NEONA_TRANSCRIPTION_OPENAI_API_KEY": "audio",
@@ -136,6 +141,8 @@ class StoryDeliveryTest(unittest.TestCase):
              patch.object(ui, "_persisted_story_cooldown_authors", return_value=set()), \
              patch.object(ui, "fetch_telegram_story_feed", AsyncMock(return_value={
                  "stories": [first, second], "available_people": 2, "skipped_repeats": 0, "checked": 2,
+                 "pages": 1, "active_stories": 2, "excluded_authors": 0,
+                 "duplicate_stories": 0, "pagination_stalled": False, "next_state": None,
              })) as search, patch.object(ui, "_load_session", return_value=""), \
              patch.object(ui, "_api_credentials", return_value=(1, "token")), \
              patch.object(drafts, "_reserve", return_value="reserved"), \
@@ -173,6 +180,7 @@ class StoryDeliveryTest(unittest.TestCase):
              patch.object(drafts.storage, "_sb_get", return_value=[]), \
              patch.object(drafts, "load_story_reply_topics", return_value={
             "recommendations": [sent], "next_state": "next-page",
+            "day": datetime.now(pilot.BERLIN).date().isoformat(),
         }), patch.object(pilot, "search_story_reply_topics", return_value={
             "recommendations": [new], "next_state": None,
         }) as search, patch.object(drafts, "prepare_selected_replies") as prepare, \
@@ -184,6 +192,11 @@ class StoryDeliveryTest(unittest.TestCase):
             self.assertEqual([x["story_id"] for x in drafts.working_story_replies(owner, [sent, new])], [88])
 
     def test_paid_draft_requires_reservation_and_reads_only_selected_story_once(self):
+        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({}, None)),
+                     patch.object(drafts.storage, "_sb_get", return_value=[]),
+                     patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[])):
+            stub.start()
+            self.addCleanup(stub.stop)
         token = drafts._draft_id(1, self.story)
         media = {"partial_audio": False}
         with patch.dict(drafts.os.environ, {
@@ -257,3 +270,35 @@ def test_free_daily_stories_never_calls_preparation_or_reservation():
         result = drafts.run_daily_stories(owner)
         assert (result["found"], result["ready"]) == (1, 0)
         scan.assert_called_once_with(owner, [], None)
+
+
+def test_daily_radar_continues_after_empty_filtered_page():
+    owner = pilot.PILOT_OWNER
+    first = {"recommendations": [], "next_state": "next-page"}
+    last = {"recommendations": [], "next_state": None}
+    with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \
+         patch.object(drafts, "load_story_reply_topics", return_value={}), \
+         patch.object(drafts, "working_story_replies", return_value=[]), \
+         patch.object(drafts, "prepare_selected_replies"), \
+         patch.object(drafts, "_scan_next_stories", side_effect=[first, last]) as scan:
+        result = drafts.search_and_prepare_replies(owner)
+
+    assert [call.args[2] for call in scan.call_args_list] == [None, "next-page"]
+    assert result == "Доступная лента исчерпана. Готовых комментариев: 0 из 5."
+
+
+def test_story_radar_records_author_rejection_reasons_without_restoring_them():
+    owner = pilot.PILOT_OWNER
+    items = [{"telegram_id": i, "story_id": 8} for i in range(1, 6)]
+    reasons = {}
+    with patch.object(drafts.storage, "_workspace_state", return_value=(
+        {"sent_log": [2], "blocked_first_messages": [1]}, "version"
+    )), patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[3]), \
+         patch.object(drafts.storage, "_sb_get", return_value=[{"result": {"recipient": 4}}]):
+        eligible = drafts._eligible_story_authors(owner, items, rejections=reasons)
+
+    assert eligible == [items[-1]]
+    assert reasons == {
+        "blocked_author": 1, "previous_outreach": 1, "previously_shown_candidate": 1,
+        "existing_story_delivery_record": 1,
+    }

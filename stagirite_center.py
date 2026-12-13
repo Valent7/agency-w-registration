@@ -5428,6 +5428,36 @@ def get_recent_daily_candidates_for_stagirite(
     return [best[day_key] for day_key in wanted if day_key in best]
 
 
+def _load_candidate_history_tasks(owner_id: int) -> list[dict[str, Any]]:
+    """Read the entire candidate history, independent of the task panel limit."""
+    if not _db_available():
+        tasks, _ = _load_tasks(owner_id)
+        return tasks
+
+    import telegram_scout_worker as storage
+
+    cursor = None
+    tasks = []
+    while True:
+        params = {
+            "owner_telegram_id": f"eq.{int(owner_id)}",
+            "task_kind": "in.(daily_candidates,meetings)",
+            "select": "id,result",
+            "order": "id.asc",
+            "limit": 100,
+        }
+        if cursor is not None:
+            params["id"] = f"gt.{cursor}"
+        try:
+            page = storage._sb_get("agency_stagirite_tasks", params)
+        except requests.RequestException as exc:
+            raise RuntimeError("Не удалось подтвердить историю кандидатов.") from exc
+        tasks.extend(page)
+        if len(page) < params["limit"]:
+            return tasks
+        cursor = page[-1]["id"]
+
+
 def _shown_candidate_ids_for_stagirite(
     owner_id: int,
     *,
@@ -5444,7 +5474,7 @@ def _shown_candidate_ids_for_stagirite(
     exclude_day = str(exclude_day or "").strip()
     shown: set[int] = set()
 
-    tasks, _ = _load_tasks(owner_id)
+    tasks = _load_candidate_history_tasks(owner_id)
     for task in tasks:
         if not isinstance(task, dict):
             continue
@@ -5566,14 +5596,9 @@ def _ensure_weekly_candidates_for_neona(
         owner_id,
         exclude_day=today_key,
     )
-    stale_repeat = bool(
-        candidate_ids
-        and not approved_ids
-        and any(cid in previously_shown for cid in candidate_ids)
-    )
-    if stale_repeat:
-        candidate_ids = []
-        today_info = {}
+    # Keep valid work from this day. Historical contacts must never count
+    # towards a new batch, even when today's batch contains approved cards.
+    candidate_ids = [cid for cid in candidate_ids if cid not in previously_shown]
 
     # В интерактивном интерфейсе НИКОГДА не запускаем тяжёлый Telegram/ИИ-поиск
     # на обычном rerun. Streamlit перезапускает весь скрипт после выбора,

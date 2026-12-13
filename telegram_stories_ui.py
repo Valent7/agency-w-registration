@@ -621,9 +621,11 @@ async def fetch_telegram_story_feed(
             )
 
             if public_captions_only:
+                from neona_story_quality import is_ad_only_caption
                 active_stories = [
                     story for story in active_stories
                     if getattr(story, "public", False) and str(getattr(story, "caption", "") or "").strip()
+                    and not is_ad_only_caption(str(story.caption))
                     and _story_expire_date(story) and _story_date(story)
                     and _story_key(uid, int(story.id)) not in excluded_story_keys
                 ]
@@ -1436,6 +1438,19 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         )
 
     if not pilot_owner:
+        from neonia_pilot_daily import load_story_reply_topics
+        from neona_story_drafts import present_story_selection
+        try:
+            morning = load_story_reply_topics(owner_id) or {}
+            current = present_story_selection(owner_id, morning.get("recommendations", [])) if morning else []
+            if morning:
+                st.caption(f"Утренняя подборка · актуальных авторов {len(current)}/5 · без автосообщений")
+            for number, item in enumerate(current, 1):
+                url = item.get("story_url", "")
+                if url.startswith("https://t.me/"):
+                    st.link_button(f"{number}. {item.get('name') or 'Открыть Story'}", url)
+        except Exception as exc:
+            st.warning(f"Утренняя подборка недоступна ({type(exc).__name__}).")
         cols = st.columns([2.2, 1])
         with cols[0]:
             if st.button(

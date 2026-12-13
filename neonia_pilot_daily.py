@@ -45,8 +45,23 @@ def load_daily_stories(owner_id):
 STORY_SCAN_TASK = "neonia_story_radar_scan"
 
 
+def morning_access(owner_id):
+    from agency_access_control import is_agency_access_revoked
+    owner_id = int(owner_id)
+    if owner_id <= 0 or is_agency_access_revoked(owner_id):
+        return False
+    if owner_id == PILOT_OWNER:
+        return True
+    key = {"telegram_id": f"eq.{owner_id}", "select": "status"}
+    members = telegram._sb_get("agency_members", key)
+    return any(str(m["status"]).strip("'") == "active" for m in members) and any(
+        p["status"] in ("confirmed", "legacy_active")
+        for p in telegram._sb_get("partner_activations", key)
+    )
+
+
 def load_story_reply_topics(owner_id):
-    if owner_id != PILOT_OWNER:
+    if not morning_access(owner_id):
         return None
     now = datetime.now(timezone.utc)
     rows = telegram._sb_get(TASK_TABLE, {
@@ -99,7 +114,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     from neona_story_quality import is_ad_only_caption
     import re
 
-    if owner_id != PILOT_OWNER:
+    if not morning_access(owner_id):
         raise TelegramStoriesError("Поиск Stories недоступен для этого кабинета.")
     now = datetime.now(timezone.utc)
     _find_telegram_wait(owner_id, now)
@@ -113,18 +128,28 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         _save_telegram_wait(owner_id, exc.seconds)
         raise
     recommendations = []
+    rejections = {}
     for item in feed["stories"]:
         caption = re.sub(r"https?://\S+|[@#]\w+", "", item["caption"])
-        if (item["story_url"] and item["expire_date"] and re.search(r"[^\W\d_]", caption)
-                and not is_ad_only_caption(caption)):
+        reason = None
+        if not item["story_url"] or not item["expire_date"]:
+            reason = "missing_public_link_or_expiry"
+        elif not re.search(r"[^\W\d_]", caption):
+            reason = "no_meaningful_caption"
+        elif is_ad_only_caption(caption):
+            reason = "advertisement_only"
+        if reason is None:
             recommendations.append(item)
+        else:
+            rejections[reason] = rejections.get(reason, 0) + 1
     from neona_story_drafts import _eligible_story_authors
 
-    eligible = _eligible_story_authors(owner_id, recommendations)
+    eligible = _eligible_story_authors(owner_id, recommendations, rejections=rejections)
     result = {
         "day": now.astimezone(BERLIN).date().isoformat(),
         "target": 5, "recommendations": eligible,
         "excluded_after_scan": len(recommendations) - len(eligible),
+        "rejection_reasons": rejections,
         "pages": feed["pages"], "active_stories": feed["active_stories"],
         "excluded_authors": feed["excluded_authors"],
         "duplicate_stories": feed["duplicate_stories"],

@@ -321,12 +321,13 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
                 break
         if evidence is None:
             evidence = _attributed_activity(activities, bio, profile=True, name=name, username=username)
-        if evidence is None and person.id not in member_ids:
-            source_message = publications[person.id][0]
+        if evidence is None:
+            reasons["нет подтверждения занятия по портрету"] += 1
+            continue
         found.append(_build_card(person, chat, evidence, message=source_message))
         known_usernames.add(_normalized(username))
     pending = {c["telegram_id"]: c for c in checkpoint.get("qualified_pending", [])
-               if c["telegram_id"] not in removed_ids
+               if c.get("business_evidence") and c["telegram_id"] not in removed_ids
                and _normalized(c.get("username")) not in historical_usernames}
     usernames = {_normalized(c.get("username")): cid for cid, c in pending.items()}
     for card in found:
@@ -378,10 +379,12 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     chat_id = str(chat["chat_id"])
     initial_progress = (state.get("source_progress") or {}).get("public_message_checkpoints") or {}
     excluded = set(exclude_ids) | set(get_all_shown_candidate_ids_for_stagirite(owner_id))
-    excluded |= storage._sent_ids(state) | storage._blocked_ids(state)
+    from neona_inbound_draft import excluded_telegram_contacts
+    excluded |= (storage._sent_ids(state) | storage._blocked_ids(state)
+                 | excluded_telegram_contacts(owner_id, storage._sb_get))
     staged = [
         int(card["telegram_id"]) for card in state.get("candidates") or []
-        if card.get("selected_source_search_saved") and str(card.get("source_chat_id")) == chat_id
+        if card.get("business_evidence") and card.get("selected_source_search_saved") and str(card.get("source_chat_id")) == chat_id
         and int(card["telegram_id"]) not in excluded
     ][:min(desired_count, 5)]
     if staged:
