@@ -151,3 +151,79 @@ def test_confirmed_legacy_send_blocks_all_retries():
         else:
             raise AssertionError("a previous send was not recognized")
     transport.assert_not_called()
+
+
+def test_unknown_telegram_contact_has_no_automatic_business_angle():
+    from neona_reglament import choose_neona_magnet, build_neona_first_message_system_prompt
+    candidate = {"source_type": "telegram_chat", "source": "Бизнес",
+                 "segment": "команда", "first_message_history": []}
+    assert choose_neona_magnet(candidate) == "Начать разговор без навязывания"
+    prompt = build_neona_first_message_system_prompt("Анна")
+    assert "важнее selected_magnet" in prompt
+    assert "Не выясняй профессию" in prompt
+    assert "сначала мягко выясни, чем он занимается" not in prompt
+    assert choose_neona_magnet({**candidate, "first_message_history": [{"text": "Привет"}]}) == "Усилить существующий проект"
+
+
+def test_rewrite_discards_pitch_for_written_or_transcribed_instruction():
+    original = ("Иван, здравствуйте! Я Неона, секретарь-референт Анны в Агентстве W. "
+                "Помогаю с рутиной. Чем вы занимаетесь?")
+    new = "Иван, здравствуйте! Я Неона, ИИ-помощница Анны. Познакомимся?"
+    for request in ("Смени тему", "Просто познакомиться", "Просто познакомься с человеком.",
+                    "Сменить тему. Человек неизвестный. Просто знакомство",
+                    "Только знакомство, без вопросов о работе"):
+        provider = Mock(return_value=new)
+        assert editor.revise_draft(original, request, provider) == new
+        provider.assert_called_once()
+        source, task = provider.call_args.args
+        assert "Иван" in source and "Анны" in source
+        assert "рутин" not in source and "занимаетесь" not in source
+        assert request in task and "Только короткое знакомство" in task
+
+
+def test_repetitions_and_disguised_pitch_cannot_pass_as_a_change():
+    import pytest
+    original = "Олег, здравствуйте! Я Неона. Я помогаю сокращать рутину. Чем вы занимаетесь?"
+    for wrong in (original, original.replace("Я помогаю", "Помогаю"),
+                  "Я Неона. Хотите сэкономить время?", "Я Неона. Чем вы занимаетесь?",
+                  "Я Неона. Познакомимся? Чем увлекаетесь?", "Я Неона. Вот https://example.org"):
+        with pytest.raises(RuntimeError):
+            editor.revise_draft(original, "Просто познакомься", Mock(return_value=wrong))
+    correct = Mock(return_value=original + " 😊")
+    assert editor.revise_draft(original, "Тему не меняй, добавь смайлик", correct).endswith("😊")
+    assert correct.call_args.args[0] == original
+
+
+def test_bad_revision_never_reports_success_or_replaces_draft():
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string("""
+from neona_first_message_editor import render_editor
+from unittest.mock import Mock
+render_editor(1, 2, {}, Mock(side_effect=AssertionError()),
+              lambda original, instruction: "Я Неона. Какие задачи вы хотите автоматизировать?",
+              lambda value: None, Mock(side_effect=AssertionError()), lambda *args: None)
+""")
+    row = {"state": "ready", "revision": 3, "encrypted": {"text": "Я Неона. Чем вы занимаетесь?"}}
+    with patch.object(editor, "load_editor", return_value=row), patch.object(
+        editor.storage, "_decrypt_json", side_effect=lambda data: data
+    ), patch.object(editor, "claim"), patch.object(editor, "send_reviewed") as send, patch.object(
+        editor, "save_revision") as save:
+        app.run()
+        app.text_area[1].set_value("Просто познакомься")
+        app.button[0].click().run()
+        assert not app.exception and not app.success
+        assert "не заменён" in app.warning[0].value
+        assert app.text_area[0].value == row["encrypted"]["text"]
+        save.assert_not_called()
+        send.assert_not_called()
+
+
+def test_another_introduction_gets_a_different_opening_without_extra_calls():
+    first = "Олег, здравствуйте! Я Неона. Обычно люди пишут ИИ первыми. Познакомимся?"
+    second = "Олег, здравствуйте! Я Неона. С какого вопроса вы любите начинать знакомство?"
+    provider = Mock(return_value=second)
+    assert editor.revise_draft(first, "Другой вариант знакомства", provider) == second
+    source, request = provider.call_args.args
+    assert "Обычно люди" not in source
+    assert "Не повторяй" in request and "Обычно люди" in request
+    provider.assert_called_once()
