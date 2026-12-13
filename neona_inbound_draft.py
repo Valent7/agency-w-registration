@@ -8,6 +8,7 @@ import re
 import requests
 
 import neona_telegram_dialogs as core
+import neona_conversation as dialogue
 
 
 def dedicated_config(config, *, draft_only=True):
@@ -256,6 +257,8 @@ def save_stop(config, state, context, message_id):
 
 def _declines_meeting(text):
     value = core._normalize_intent_text(text).replace("’", "'")
+    if "?" in value or re.search(r"\b(?:расскажите|объясните|сколько|как|что|почему|зачем)\b", value):
+        return False
     return bool(re.fullmatch(
         r"(?:нет(?:[, ]+спасибо)?|не интересно|мне неинтересно|мне это не интересно|"
         r"мне это не подходит|мне не подходит|не заинтересован[а]?|no[, ]+thanks|"
@@ -281,24 +284,19 @@ def _communication_reply(reply, text, context, stage):
     if not _is_meeting_offer(value):
         return reply
     if (context.get("telegram_meeting_declined") or context.get("telegram_meeting_offered")
-            or any(_is_meeting_offer(item) for item in sent_texts)):
-        return ""
-    return reply if re.search(
-        r"\b(?:интересно|интересует|хочу узнать|готов[аы]?|давайте|"
-        r"как записаться|можно встретиться|interested|tell me more|let's meet)\b",
-        core._normalize_intent_text(text),
-    ) else ""
+            or any(_is_meeting_offer(item) for item in sent_texts)
+            or dialogue.pause_invitation(text)
+            or not re.search(
+                r"\b(?:интересно|интересует|хочу узнать|готов[аы]?|давайте|"
+                r"как записаться|можно встретиться|interested|tell me more|let's meet)\b",
+                core._normalize_intent_text(text),
+            )):
+        return dialogue.without_invitation(reply)
+    return reply
 
 
 def _is_meeting_offer(value):
-    return bool(re.search(
-        r"\b(?:встретиться|созвониться|встреч[ауеи]|созвон|звонок|zoom|meeting|call)\b",
-        value,
-    ) and (re.search(
-        r"\b(?:предлагаю|приглашаю|давайте|можем|можно|хотите|удобно|"
-        r"записаться|предложить|согласовать|согласуем|назначим|let's|shall we|would you|schedule|book)\b",
-        value,
-    ) or "?" in value))
+    return dialogue.meeting_offer(value)
 
 
 def check_telegram_outreach_allowed(owner_id, contact_id, get_rows):
@@ -415,7 +413,9 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
             save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
             return False
         reply = _communication_reply(core._sanitize_outbound_reply(reply), text, context, stage)
-        if not reply and stage in {"awaiting_meeting_consent", "invited_to_meeting"}:
+        if stage == "awaiting_meeting_consent" and not _is_meeting_offer(reply):
+            stage = "idle"
+        elif not reply and stage == "invited_to_meeting":
             stage, greeted, updated = state.get("stage", "idle"), bool(state.get("greeted")), context
     if not reply:
         attempts[event] = {"status": "no_reply"}

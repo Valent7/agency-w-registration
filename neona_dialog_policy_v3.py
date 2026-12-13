@@ -21,7 +21,9 @@ from pathlib import Path
 
 import requests
 import neona_dialog_policy_v2 as v2
-from neona_farewell_gift import closing_gift
+import neona_conversation as dialogue
+from neona_farewell_gift import closing_gift, verified_material_url
+from neonia_delegation_policy import PILOT_OWNER
 
 legacy = v2.legacy
 core = v2.core
@@ -341,6 +343,14 @@ def _dialog_instructions(owner_name: str, first_name: str, context: dict, greet:
 - не вытаскивай старую тему из памяти, если последняя реплика явно о другом;
 - не веди к Агентству W в каждой реплике: сначала будь нормальным собеседником.
 
+ЖУРНАЛ АГЕНТСТВА W:
+Если просят сайт Агентства, журнал или где познакомиться с нами, предложи
+журнал «Время жить» и вставь [JOURNAL] вместо URL. Не придумывай адрес.
+Ответь и на остальные вопросы. В журнале можно продолжить со мной в чате
+и разобрать, как ИИ-агенты освободят время для жизни на примере человека.
+Не предлагай в этой реплике калькулятор или встречу. Не вставляй маркер
+при отказе от ссылок, обсуждении чужого сайта или простом «понятно».
+
 КАЛЬКУЛЯТОР ВРЕМЕНИ — НЕОБЯЗАТЕЛЬНЫЙ ПОЛЕЗНЫЙ ИНСТРУМЕНТ:
 У Агентства W есть калькулятор https://agency-w-time.onrender.com/
 Он позволяет человеку оценить, сколько времени у него уходит на рутину.
@@ -363,19 +373,11 @@ https://agency-w-time.onrender.com/ Куда уходит ваше время?»
 
 
 ЕДИНАЯ БАЗА ЗНАНИЙ И ГРАНИЦЫ РОЛИ:
-Ты секретарь-референт конкретного владельца кабинета, а не продавец и не консультант.
-Твоя основная задача — познакомиться по делу, выяснить, может ли человеку быть полезен разговор,
-получить его добровольное согласие и организовать встречу с владельцем своего кабинета.
-Не проводи самостоятельные презентации Агентства W, не рассказывай подробности франшиз,
-клубов, доходов и сторонних проектов; подробные вопросы передавай владельцу на встрече.
-На прямой вопрос об Агентстве отвечай достоверно и коротко: Агентство W помогает
-сокращать рутину поиска подходящих людей, первых диалогов и организации встреч.
-РАЗРЕШЁННЫЕ АРГУМЕНТЫ О РЕАЛЬНОЙ ПОЛЬЗЕ:
-- Неония анализирует доступную информацию и помогает искать подходящих людей.
-- Неона готовит первые сообщения, а владелец утверждает их перед отправкой;
-  после ответа собеседника Неона помогает вести диалог.
-- Владелец сохраняет контроль: выбирает людей, принимает решения и проводит встречу.
-- Освобождение времени — цель системы, а не обещание конкретного количества часов.
+{dialogue.agency_brief()}
+Твой руководитель — {forms['nominative']}. Ты можешь объяснить, чем полезно Агентство W,
+и как работают ИИ-агенты. Первое сообщение утверждает человек. Переговоры и решения
+за ним. Условия конкретного проекта согласует руководитель.
+{("Встречу уже предлагали. Ответь без повторного приглашения." if context.get("telegram_meeting_offered") or context.get("telegram_meeting_declined") else "")}
 Говори только о реально работающем сейчас и доступном данному владельцу кабинета.
 Если доступность функции не подтверждена, не обещай её. Не выдавай
 непроверенные возможности, результаты и кейсы за факты.
@@ -417,11 +419,10 @@ https://agency-w-time.onrender.com/ Куда уходит ваше время?»
 Ты НЕ имеешь права показывать время календаря в свободном диалоге.
 Интерес к Агентству или автоматизации ещё НЕ означает согласия на встречу.
 Если по смыслу уже естественно предложить встречу, action должен быть "ask_meeting_consent",
-а reply должен спросить, хочет ли человек поговорить с {forms['instrumental']}.
+в reply объясни пользу разговора именно для этого человека. Вопрос о согласии добавит программа.
 Только программная календарная ветка после явного согласия покажет свободное время.
-Если человек сам предложил день («давайте во вторник»), это согласие
-на встречу и предпочтение по дню: action="schedule_now".
-Не предлагай другие даты вместо его выбора: сначала спроси недостающее время.
+Не назначай время самостоятельно. Не используй schedule_now. Только программа
+проверяет согласие. Не путай ответ на уточняющий вопрос с согласием на встречу.
 Если человек спрашивает, зачем нужна информация, ответь по существу,
 а не переключайся механически на календарь.
 
@@ -436,7 +437,7 @@ https://agency-w-time.onrender.com/ Куда уходит ваше время?»
 - Если прямо спрашивают, человек ли ты / ИИ ли ты — ответь честно и спокойно:
   ты Неона, цифровой секретарь-референт {forms['genitive']}, работающий с ИИ.
   НЕ говори «вы меня раскусили», не шути про разоблачение и не делай из этого событие.
-- Если НЕ спрашивают о твоей природе — вообще не поднимай тему ИИ.
+- Не повторяй своё представление. Объяснять роль ИИ в работе Агентства можно.
 - Не называй внутренние имена ИИ-агентов без необходимости.
 - Не дави на семью, возраст, страх потери времени или деньги.
 - Не задавай несколько вопросов подряд.
@@ -469,14 +470,13 @@ https://agency-w-time.onrender.com/ Куда уходит ваше время?»
 {{
   "reply": "готовая реплика человеку, обычно 1–3 коротких предложения",
   "intent": "share | answer | question | offer | interest | objection | identity | meeting | close | other",
-  "action": "continue | ask_meeting_consent | schedule_now | close_gently",
+  "action": "continue | ask_meeting_consent | close_gently",
   "why": "очень коротко, 3–8 слов, только для внутреннего журнала"
 }}
 
 action:
 - continue — обычный живой разговор;
 - ask_meeting_consent — встреча ещё НЕ согласована, но естественно спросить согласие;
-- schedule_now — человек САМ прямо попросил встречу/созвон или уже явно согласился;
 - close_gently — разговор естественно завершён, но человек НЕ просил запретить контакт.
 
 Никогда не показывай человеку поля why/intent и внутренний анализ.
@@ -498,6 +498,24 @@ def _repair_reply(config, owner_name: str, text: str, reply: str, problem: str, 
 Верни только исправленную реплику, без пояснений.
 """.strip()
     return _call_reasoning_model(config, instructions, text, owner_id=owner_id)
+
+
+_JOURNAL = "https://agency-w-journal.onrender.com/"
+_SITE_REQUEST = re.compile(
+    r"(?:а |скажите |пожалуйста |подскажите )*"
+    r"(?:(?:есть(?: ли)? |у вас |у агентства(?: w)? |ваш |какой |где |"
+    r"можно |дайте |пришлите |ссылку на |официальный )*(?:сайт|журнал)"
+    r"(?: агентства(?: w)?| есть| у вас| у агентства(?: w)?)?|"
+    r"где (?:можно )?(?:почитать|узнать больше|посмотреть) (?:об? |про )"
+    r"(?:вас|(?:вашем? )?агентств[ое](?: w)?)|"
+    r"где (?:можно )?познакомиться с (?:вашим )?агентством(?: w)?)"
+)
+
+
+def _journal_link(config, owner_id):
+    if str(owner_id) == str(PILOT_OWNER):
+        return _JOURNAL
+    return verified_material_url(config, owner_id, _JOURNAL) if owner_id else None
 
 
 def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owner_id=None):
@@ -566,7 +584,7 @@ def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owne
 
     if (
         not _identity_question_v3(text)
-        and re.search(r"\b(?:искусственн\w+\s+интеллект|я\s+ии|я\s+бот|я\s+робот)\b", reply, flags=re.I)
+        and re.search(r"\b(?:я\s+(?:ии|бот|робот|искусственный интеллект))\b", reply, flags=re.I)
     ):
         reply = _repair_reply(
             config, owner_name, text, reply,
@@ -593,23 +611,35 @@ def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owne
             owner_id=owner_id,
         )
 
-    # Если модель решила предложить встречу, формулировка должна быть именно просьбой о согласии.
+    if dialogue.booking_claim(reply):
+        return {"reply": "Я не могу подтвердить запись по этой переписке.",
+                "intent": "other", "action": "continue", "why": "unverified booking"}
+    if (action == "schedule_now" or dialogue.pause_invitation(text)
+            or context.get("telegram_meeting_declined") or context.get("telegram_meeting_offered")
+            or intent == "objection" or "[JOURNAL]" in reply):
+        reply = dialogue.without_invitation(reply)
+        action = "continue"
+    # Keep one unambiguous last question. Only this invitation may place
+    # the conversation in the state where a short "yes" has meaning.
     if action == "ask_meeting_consent":
-        forms = _owner_forms(owner_name)
-        owner_variants = {
-            forms["nominative"].casefold(),
-            forms["genitive"].casefold(),
-            forms["instrumental"].casefold(),
-        }
-        owner_mentioned = any(value and value in reply.casefold() for value in owner_variants)
-        meeting_mentioned = any(
-            word in reply.casefold() for word in ("встреч", "поговор", "созвон")
-        )
-        if not (owner_mentioned and meeting_mentioned and "?" in reply):
-            reply = reply.rstrip(" .")
-            if reply:
-                reply += ". "
-            reply += f"Хотите, я организую вам встречу с {forms['instrumental']}?"
+        benefit = dialogue.without_invitation(reply)
+        if benefit and "?" not in benefit:
+            name = _owner_forms(owner_name)["instrumental"]
+            reply = benefit.rstrip(" .") + f". Хотите договориться о встрече с {name}?"
+        else:
+            reply = benefit
+            action = "continue"
+    elif dialogue.meeting_offer(reply):
+        reply = dialogue.without_invitation(reply)
+
+    if "[JOURNAL]" in reply and (not owner_id or text.startswith("Ниже — описание присланного видео")):
+        reply = reply.replace("[JOURNAL]", "").strip()
+    if "[JOURNAL]" in reply:
+        url = _journal_link(config, owner_id)
+        reply = reply.replace("[JOURNAL]", url or "").strip()
+        if not url and not reply:
+            reply = "У Агентства есть журнал «Время жить». Могу пока ответить здесь."
+        action = "continue"
 
     return {"reply": reply, "intent": intent, "action": action, "why": why}
 
@@ -654,32 +684,87 @@ def _process_v3(
     state["stage"] = stage
     state["context"] = context
 
+    if stage == "contact_closed" or context.get("contact_dialog_closed") or context.get("contact_boundary") == "do_not_contact":
+        return "", stage, greeted, context
+    if _must_use_deterministic_policy(text):
+        return _ORIGINAL_V2_PROCESS(
+            config, owner_id, owner_name, contact_id, first_name, username,
+            text, message_dt, state
+        )
+
+    waiting = stage == "awaiting_meeting_consent"
+    if waiting:
+        context["telegram_meeting_offered"] = True
+    if stage in {"idle", "awaiting_meeting_consent", "material_sent", "opted_out"}:
+        if dialogue.meeting_consent(text, invited=waiting):
+            reply, next_stage, context = v2._schedule_reply_v2(
+                config, owner_id, owner_name, contact_id, first_name, username,
+                text, message_dt, "invited_to_meeting", context, greet
+            )
+            return reply, next_stage, True, context
+        # A question interrupts the invitation. A later "yes" may concern
+        # something else entirely, so it must not start scheduling.
+        if waiting:
+            stage = state["stage"] = "idle"
+
+    if dialogue.declines(text) and stage != "scheduled":
+        context = legacy._clear_meeting_context(context)
+        for key in ("requested_meeting_date", "meeting_confirmation_pending"):
+            context.pop(key, None)
+        context["telegram_meeting_declined"] = True
+        stage = "idle"
+        if "?" not in text and not re.search(r"\b(?:расскажите|объясните|сколько|как|что|почему|зачем)\b", text, re.I):
+            return "Поняла, встречу предлагать не буду.", stage, True, context
+
+    # A standalone request is answerable even when the model is unavailable.
+    # Preserve pending calendar details. A website question never confirms a slot.
+    request = re.sub(r"[\s,.!?—:]+", " ", text.casefold()).strip()
+    if _SITE_REQUEST.fullmatch(request):
+        url = _journal_link(config, owner_id)
+        reply = "У Агентства есть журнал «Время жить». Могу пока ответить здесь."
+        if url:
+            reply = (
+                f"Познакомиться с Агентством W можно в нашем журнале «Время жить» {url}\n"
+                "Например, ИИ-агенты могут готовить ответы на частые вопросы, "
+                "а вы решаете, что отправить. В чате журнала я отвечу на ваши вопросы "
+                "и покажу, как освободить время для жизни именно в вашей ситуации."
+            )
+        return reply, stage, True, context
+
     # Одно мягкое прощание после вежливого отказа от сотрудничества/встречи:
     # нейтральный подарок, не новый заход в продажу. Жёсткий запрет контакта
     # остаётся у прежней безопасной детерминированной ветки без ссылки.
-    if stage in {"idle", "awaiting_meeting_consent", "invited_to_meeting"} and not _must_use_deterministic_policy(text):
+    if stage in {"idle", "invited_to_meeting"} and not context.get("telegram_meeting_declined") and not waiting and "?" not in text:
         farewell = closing_gift(text, stage, context, config, owner_id)
         if farewell is not None:
             farewell_reply, farewell_context = farewell
             farewell_context["neona_v3_last_action"] = "close_gently"
             return farewell_reply, "idle", True, farewell_context
 
+    if waiting and re.fullmatch(r"(?:нет|нет,? спасибо|позже)[.! ]*", text.strip(), re.I):
+        context["telegram_meeting_declined"] = True
+        return "Поняла, спасибо за ответ.", "idle", True, context
+
+    # A substantive question during booking is not a slot selection.
+    if stage in {"awaiting_slot_choice", "collecting_meeting_details", "awaiting_confirmation"} and re.search(
+        r"\b(?:зачем|почему|обязательно|что (?:даст|обсудим|может)|сколько стоит|какая цена|кто такая)\b", text, re.I
+    ):
+        context["telegram_meeting_offered"] = True
+        result = _reasoned_turn(config, owner_name, first_name, text, greet, context, owner_id=owner_id)
+        # Reconfirm the details before accepting a subsequent short affirmation.
+        if stage == "awaiting_confirmation":
+            stage = "collecting_meeting_details"
+            context.pop("meeting_confirmation_pending", None)
+        return dialogue.without_invitation(result["reply"]), stage, True, context
+
     # После реального согласия календарь остаётся детерминированным.
     if stage in {
-        "awaiting_meeting_consent",
         "invited_to_meeting",
         "awaiting_slot_choice",
         "collecting_meeting_details",
         "awaiting_confirmation",
         "scheduled",
     }:
-        return _ORIGINAL_V2_PROCESS(
-            config, owner_id, owner_name, contact_id, first_name, username,
-            text, message_dt, state
-        )
-
-    # Только прямой запрет дальнейшего контакта имеет право обойти смысловой мозг.
-    if _must_use_deterministic_policy(text):
         return _ORIGINAL_V2_PROCESS(
             config, owner_id, owner_name, contact_id, first_name, username,
             text, message_dt, state
@@ -694,6 +779,11 @@ def _process_v3(
     reply = legacy._de_repeat_reply(
         config, result["reply"], text, context
     )
+
+    if dialogue.booking_claim(reply):
+        return "Я не могу подтвердить запись по этой переписке.", "idle", True, context
+    if result["action"] != "ask_meeting_consent":
+        reply = dialogue.without_invitation(reply)
 
     # A calculator suggestion should never become a repeating sales message.
     calculator_url = "https://agency-w-time.onrender.com/"
@@ -723,22 +813,7 @@ def _process_v3(
         flush=True,
     )
 
-    if result["action"] == "schedule_now" and core._detect_date(text, message_dt, "Europe/Moscow"):
-        # Preserve the person's preferred day before the legacy slot proposer.
-        scheduled_reply, new_stage, context = v2._schedule_reply_v2(
-            config, owner_id, owner_name, contact_id, first_name, username,
-            text, message_dt, "collecting_meeting_details", context, greet
-        )
-        return scheduled_reply, new_stage, True, context
-
-    if result["action"] == "schedule_now":
-        # Человек сам прямо попросил встречу/созвон или уже согласился.
-        return _ORIGINAL_V2_PROCESS(
-            config, owner_id, owner_name, contact_id, first_name, username,
-            text, message_dt, state
-        )
-
-    if result["action"] == "ask_meeting_consent":
+    if result["action"] == "ask_meeting_consent" and dialogue.meeting_offer(reply):
         context["meeting_reason"] = "semantic_interest"
         return reply, "awaiting_meeting_consent", True, context
 

@@ -78,7 +78,7 @@ def polite_offer_refusal(text: str, stage: str = "idle") -> bool:
     return any(re.search(pattern, compact) for pattern in patterns)
 
 
-def _verified_partner_url(config: Any, owner_id: int) -> str | None:
+def verified_material_url(config: Any, owner_id: int, base_url: str) -> str | None:
     """Do not leak a referral or misattribute a visitor to a different partner."""
     try:
         base = str(config.supabase_url).rstrip("/")
@@ -101,10 +101,14 @@ def _verified_partner_url(config: Any, owner_id: int) -> str | None:
         if int(row.get("telegram_id") or 0) != int(owner_id):
             return None
         if re.fullmatch(r"W[1-9][0-9]{4,14}", code):
-            return CALCULATOR_BASE_URL + "?ref=" + code
+            return base_url + "?ref=" + code
     except (requests.RequestException, ValueError, TypeError, AttributeError):
         pass
     return None
+
+
+def _verified_partner_url(config: Any, owner_id: int) -> str | None:
+    return verified_material_url(config, owner_id, CALCULATOR_BASE_URL)
 
 
 def closing_gift(
