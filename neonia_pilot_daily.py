@@ -312,7 +312,7 @@ def _run_vk():
         reason = "" if drafts == 5 else "Подготовлены не все черновики."
     return {"status": "prepared" if count == drafts == 5 else "shortfall",
             "count": count, "drafts": drafts, "reason": reason, "sources": scan.get("sources_checked", 0),
-            "found": scan.get("candidates_found", 0), "analyzed": scored.get("analyzed", 0),
+            "walls": scan.get("author_walls_read", 0), "found": scan.get("candidates_found", 0), "analyzed": scored.get("analyzed", 0),
             "errors": len(scan.get("errors", [])), "excluded": scan.get("scan_exclusions", {})}
 
 
@@ -530,7 +530,11 @@ def check_director_connections(now=None):
                 and os.getenv("VK_SERVICE_TOKEN") and not os.getenv("VK_SCOUT_ACCESS_TOKEN")):
             import threading
             def run():
-                result = _channel("vk", _run_vk, local.date())
+                previous = load_daily_run("vk")
+                if previous and previous.get("status") == "shortfall" and "walls" not in previous:
+                    result = _channel("vk", _run_vk, local.date(), slot="author_posts")
+                else:
+                    result = _channel("vk", _run_vk, local.date())
                 print("[StagiriteMorning] vk=" + str(result.get("status")), flush=True)
             threading.Thread(target=run, name="director-vk-daily", daemon=True).start()
         check_director_connections.checked = local.date()

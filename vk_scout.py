@@ -1238,6 +1238,9 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
     sources = discovered[:4] + configured[:max_sources]
     candidates = {}
     examined = set()
+    public_authors = {}
+    author_reads = 0
+    excluded = (_used_vk_ids() | _owner_processed_vk_ids(owner_id)) if configured_only else set()
     checked = 0
     for source in sources:
         cid = int(source["community_id"])
@@ -1247,6 +1250,13 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
                 source, post_limit=12, comment_limit=40, max_people=100, content_first=True,
             ).get("members") or []
             examined.update(int(row["vk_user_id"]) for row in rows)
+            if configured_only:
+                for row in rows:
+                    uid = int(row["vk_user_id"])
+                    if (uid not in excluded and row.get("can_write_private_message")
+                            and not (row.get("raw_profile") or {}).get("is_closed")
+                            and not vk_excluded_profession(row)):
+                        public_authors.setdefault(uid, row)
             qualified = [
                 row for row in rows if row.get("can_write_private_message")
                 and _vk_recent_activity(row)["active"] and not vk_excluded_profession(row)
@@ -1261,6 +1271,34 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
                 candidates.setdefault(int(row["vk_user_id"]), row)
         except (VKScoutError, requests.RequestException) as exc:
             errors.append(f"VK источник {cid}: {type(exc).__name__}")
+    # Community comments often contain only greetings. Check attributable
+    # original posts using the existing daily limit of 20 public author walls.
+    if configured_only and len(set(candidates) - excluded) < 5:
+        import time
+        authors = [uid for uid in public_authors if uid not in candidates]
+        if authors:
+            offset = (date.today().toordinal() * 20) % len(authors)
+            authors = authors[offset:] + authors[:offset]
+        authors.sort(key=lambda uid: not _vk_recent_activity(public_authors[uid])["active"])
+        for uid in authors[:20]:
+            time.sleep(0.45)
+            try:
+                posts = _read_vk_professional_posts(uid, expanded=True)
+            except (VKScoutError, requests.RequestException) as exc:
+                if re.search(r"wall\.get: (?:15|18|30|200|201|203)\s", str(exc)):
+                    continue
+                errors.append("author_wall_unavailable")
+                break
+            author_reads += 1
+            if not posts:
+                continue
+            row = public_authors[uid]
+            row["raw_profile"] = {**(row.get("raw_profile") or {}), "public_professional_posts": posts}
+            if (_vk_recent_activity(row)["active"] and not vk_excluded_profession(row)
+                    and vk_delegation_proof(row)):
+                candidates[uid] = row
+    if configured_only:
+        candidates = {uid:row for uid,row in candidates.items() if uid not in excluded}
     if candidates:
         used = _used_vk_ids()
         owned_sources = {int(row["community_id"]) for row in configured}
@@ -1279,7 +1317,7 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
     return {
         "sources_checked": checked, "sources_discovered": len(discovered),
         "candidates_found": len(candidates), "candidates_saved": saved,
-        "active_context_ids": list(candidates), "author_walls_read": 0,
+        "active_context_ids": list(candidates), "author_walls_read": author_reads,
         "scan_exclusions": {"Без подтверждённой роли, процесса или свежей активности": len(examined) - len(candidates)},
         "errors": errors,
     }
