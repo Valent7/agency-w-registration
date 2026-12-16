@@ -466,7 +466,7 @@ def _decrypt_instagram_secret(value: str) -> str:
         raise RuntimeError("Instagram token could not be decrypted") from exc
 
 
-def _decode_instagram_state(state: str) -> dict:
+def _decode_instagram_state(state: str, *, radar: bool = False) -> dict:
     state = str(state or "").strip()
     if not state:
         raise RuntimeError("Missing Instagram OAuth state")
@@ -489,7 +489,8 @@ def _decode_instagram_state(state: str) -> dict:
             raise RuntimeError("Invalid Instagram authorization state") from exc
     if not isinstance(payload, dict):
         raise RuntimeError("Invalid Instagram authorization state")
-    if payload.get("purpose") != "agency_w_instagram_connect":
+    expected = "agency_w_instagram_radar_connect" if radar else "agency_w_instagram_connect"
+    if payload.get("purpose") != expected:
         raise RuntimeError("Invalid Instagram authorization purpose")
     owner_id = str(payload.get("owner_id") or "").strip()
     if not owner_id.isdigit():
@@ -1131,7 +1132,7 @@ async def facebook_connect(request: Request):
     try:
         settings = _facebook_oauth_settings()
         state = str(request.query_params.get("state") or "").strip()
-        state_payload = _decode_instagram_state(state)
+        state_payload = _decode_instagram_state(state, radar=True)
         purpose = str(state_payload.get("purpose") or "").strip()
         if purpose != "agency_w_instagram_radar_connect":
             raise RuntimeError("Invalid Instagram Radar authorization state")
@@ -1166,7 +1167,7 @@ def _complete_facebook_radar_oauth(*, code: str, state: str, redirect_uri: str) 
     code = str(code or "").strip()
     state = str(state or "").strip()
     redirect_uri = str(redirect_uri or "").strip()
-    state_payload = _decode_instagram_state(state)
+    state_payload = _decode_instagram_state(state, radar=True)
     if str(state_payload.get("purpose") or "").strip() != (
         "agency_w_instagram_radar_connect"
     ):
@@ -1218,7 +1219,7 @@ def _complete_facebook_radar_oauth(*, code: str, state: str, redirect_uri: str) 
     except Exception as exchange_exc:
         print(
             "FACEBOOK_LONG_TOKEN_EXCHANGE_WARNING:",
-            f"{type(exchange_exc).__name__}: {exchange_exc}",
+            type(exchange_exc).__name__,
             flush=True,
         )
 
@@ -1281,26 +1282,13 @@ def _complete_facebook_radar_oauth(*, code: str, state: str, redirect_uri: str) 
             "со Страницей Facebook и у вашего Facebook-профиля есть доступ к ней."
         )
 
-    selected_page, selected_ig = candidates[0]
-    if preferred_username:
-        for page, ig in candidates:
-            if str(ig.get("username") or "").strip().casefold() == preferred_username:
-                selected_page, selected_ig = page, ig
-                break
-
-    ig_id = str(selected_ig.get("id") or "").strip()
-    ig_username = str(selected_ig.get("username") or "").strip()
-
-    if not ig_username:
-        try:
-            ig_profile = _facebook_graph_get(
-                ig_id,
-                access_token=str(selected_page.get("access_token") or ""),
-                params={"fields": "id,username,name"},
-            )
-            ig_username = str(ig_profile.get("username") or "").strip()
-        except Exception:
-            ig_username = ""
+    matching = [(page, ig) for page, ig in candidates if preferred_username and
+                str(ig.get("username") or "").strip().casefold() == preferred_username]
+    if len(matching) != 1:
+        raise RuntimeError("Не удалось однозначно подтвердить аккаунт Instagram этого кабинета.")
+    selected_page, selected_ig = matching[0]
+    ig_id = str(selected_ig["id"]).strip()
+    ig_username = str(selected_ig["username"]).strip()
 
     _save_instagram_radar_connection(
         owner_id=owner_id,
