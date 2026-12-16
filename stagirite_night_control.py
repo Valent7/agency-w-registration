@@ -377,6 +377,11 @@ def worker_forever(poll_seconds=60):
             except Exception as exc:
                 print(f"[StagiriteMorning] cycle_failure={type(exc).__name__}", flush=True)
             try:
+                from neonia_pilot_daily import check_director_connections
+                check_director_connections()
+            except Exception as exc:
+                print(f"[StagiriteMorning] access_failure={type(exc).__name__}", flush=True)
+            try:
                 from neonia_topup import run_due
                 run_due()
             except Exception as exc:
