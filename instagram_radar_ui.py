@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 
 import requests
 import streamlit as st
+from workspace_persistence import _runtime_secret
 from cryptography.fernet import Fernet, InvalidToken
 from neola_partner_center import _is_agency_owner
 from instagram_manual_scout import (
@@ -19,7 +20,7 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,30}$")
 
 
 def _supabase_headers() -> dict:
-    key = str(st.secrets.get("SUPABASE_SECRET_KEY") or "").strip()
+    key = str(_runtime_secret("SUPABASE_SECRET_KEY") or "").strip()
     return {
         "apikey": key,
         "Authorization": f"Bearer {key}",
@@ -28,8 +29,8 @@ def _supabase_headers() -> dict:
 
 
 def _load_radar_connection(owner_telegram_id: int) -> dict | None:
-    url = str(st.secrets.get("SUPABASE_URL") or "").strip().rstrip("/")
-    key = str(st.secrets.get("SUPABASE_SECRET_KEY") or "").strip()
+    url = str(_runtime_secret("SUPABASE_URL") or "").strip().rstrip("/")
+    key = str(_runtime_secret("SUPABASE_SECRET_KEY") or "").strip()
     if not url or not key:
         return None
     try:
@@ -56,7 +57,7 @@ def _load_radar_connection(owner_telegram_id: int) -> dict | None:
 
 
 def _cipher() -> Fernet:
-    key = str(st.secrets.get("FERNET_KEY") or "").strip()
+    key = str(_runtime_secret("FERNET_KEY") or "").strip()
     if not key:
         raise RuntimeError("FERNET_KEY не найден в Streamlit Secrets.")
     return Fernet(key.encode("utf-8"))
@@ -86,23 +87,31 @@ def _radar_connect_state(owner_telegram_id: int, owner_name: str) -> str:
 
 def _radar_redirect_uri() -> str:
     return str(
-        st.secrets.get("FACEBOOK_RADAR_REDIRECT_URI")
+        _runtime_secret("FACEBOOK_RADAR_REDIRECT_URI")
         or "https://agency-w.streamlit.app/"
     ).strip()
 
 
 def _radar_connect_url(owner_telegram_id: int, owner_name: str) -> str:
-    # Keep the browser on Agency W -> Facebook -> Agency W. Render is used only
-    # server-to-server for the token exchange, so browser reputation warnings on
-    # the Render hostname never interrupt the user's login.
+    # Use the registered server callback on Render; the classic Streamlit
+    # redirect remains available for explicitly configured legacy installations.
+    base = _runtime_secret("INSTAGRAM_OAUTH_SERVICE_URL").rstrip("/")
+    if base and not _runtime_secret("FACEBOOK_RADAR_REDIRECT_URI"):
+        from urllib.parse import urlsplit
+        endpoint = urlsplit(base)
+        if endpoint.scheme != "https" or not endpoint.hostname or endpoint.query or endpoint.fragment:
+            raise RuntimeError("Неверный адрес службы подключения Instagram.")
+        return base + "/facebook/connect?" + urlencode({
+            "state": _radar_connect_state(owner_telegram_id, owner_name),
+        })
     app_id = str(
-        st.secrets.get("FACEBOOK_APP_ID") or "1101869308929738"
+        _runtime_secret("FACEBOOK_APP_ID") or "1101869308929738"
     ).strip()
     config_id = str(
-        st.secrets.get("FACEBOOK_CONFIG_ID") or "1017467271327083"
+        _runtime_secret("FACEBOOK_CONFIG_ID") or "1017467271327083"
     ).strip()
     api_version = str(
-        st.secrets.get("FACEBOOK_API_VERSION") or "v23.0"
+        _runtime_secret("FACEBOOK_API_VERSION") or "v23.0"
     ).strip()
     redirect_uri = _radar_redirect_uri()
     if not app_id or not config_id or not redirect_uri:
@@ -177,7 +186,7 @@ def _handle_facebook_radar_callback(owner_telegram_id: int) -> bool:
         return True
 
     base_url = str(
-        st.secrets.get("INSTAGRAM_OAUTH_SERVICE_URL") or ""
+        _runtime_secret("INSTAGRAM_OAUTH_SERVICE_URL") or ""
     ).strip().rstrip("/")
     if not base_url:
         st.error("INSTAGRAM_OAUTH_SERVICE_URL не найден в Streamlit Secrets.")
@@ -325,7 +334,7 @@ def _graph_business_profile(
     username: str,
 ) -> dict | None:
     api_version = str(
-        st.secrets.get("FACEBOOK_API_VERSION") or "v23.0"
+        _runtime_secret("FACEBOOK_API_VERSION") or "v23.0"
     ).strip() or "v23.0"
     fields = (
         f"business_discovery.username({username})"
@@ -473,7 +482,7 @@ def _collect_recent_posts(
 def _openai_story_comments(posts: list[dict]) -> list[dict]:
     if not posts:
         return []
-    api_key = str(st.secrets.get("OPENAI_API_KEY") or "").strip()
+    api_key = str(_runtime_secret("OPENAI_API_KEY") or "").strip()
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY не найден в Streamlit Secrets.")
 
@@ -554,7 +563,7 @@ def _openai_story_comments(posts: list[dict]) -> list[dict]:
         },
         json={
             "model": str(
-                st.secrets.get("INSTAGRAM_RADAR_OPENAI_MODEL")
+                _runtime_secret("INSTAGRAM_RADAR_OPENAI_MODEL")
                 or "gpt-5-mini"
             ),
             "instructions": system_prompt,

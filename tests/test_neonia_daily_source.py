@@ -493,3 +493,13 @@ def test_morning_journal_reuses_saved_run_and_open_tab_preserves_its_cursor():
         repeat = pilot.run_director_morning(time)
         work.assert_called_once()
         assert repeat == {**first, "reused": True}
+
+
+def test_status_update_preserves_concurrent_topup_and_rejects_conflicting_status():
+    from workspace_persistence import _merge_candidate_statuses
+    card = {"telegram_id":1, "status":"pending"}
+    local = [{**card,"status":"edited"}]
+    remote = [{"telegram_id":2}, {**card, "evidence":"new"}]
+    assert _merge_candidate_statuses([card],local,remote) == [remote[0],{**local[0],"evidence":"new"}]
+    assert _merge_candidate_statuses([card],local,[]) is None
+    assert _merge_candidate_statuses([card],local,[{**card,"status":"sent"}]) is None

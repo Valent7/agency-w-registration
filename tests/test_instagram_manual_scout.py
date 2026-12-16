@@ -115,3 +115,14 @@ class InstagramManualScoutTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_radar_on_render_uses_encrypted_owner_and_backend_callback(monkeypatch):
+    from cryptography.fernet import Fernet
+    from urllib.parse import urlsplit, parse_qs
+    from instagram_radar_ui import _radar_connect_url, _decode_radar_state
+    monkeypatch.setenv("INSTAGRAM_OAUTH_SERVICE_URL","https://example.invalid/")
+    monkeypatch.setenv("FERNET_KEY",Fernet.generate_key().decode())
+    url = urlsplit(_radar_connect_url(7,"Test"))
+    assert url.path == "/facebook/connect"
+    assert _decode_radar_state(parse_qs(url.query)["state"][0])["owner_id"] == 7
