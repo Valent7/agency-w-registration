@@ -117,3 +117,72 @@ def run_due(now=None):
             process(row, local if now else datetime.now(MSK))
         except Exception as exc:
             print(f"[NeoniaTopup] error={type(exc).__name__}", flush=True)
+
+
+def render_director_health(st, owner):
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner) != PILOT_OWNER:
+        return
+    local = datetime.now(ZoneInfo("Europe/Berlin"))
+    try:
+        rows = db._sb_get(TABLE, {
+            "owner_telegram_id": f"eq.{int(owner)}", "task_kind": "eq.neonia_v85_scan_run",
+            "result->>day": f"eq.{local.date().isoformat()}",
+            "result->>channel": "in.(access_check,vk,director_morning,manual_topup,personal_topup)",
+            "select": "result,updated_at", "order": "updated_at.desc",
+        })
+        records = [row["result"] for row in rows if isinstance(row.get("result"), dict)]
+        health = next((r for r in records if r.get("channel") == "access_check"), {})
+        issues = []
+        if health.get("status") != "checked":
+            if local.hour >= 3:
+                issues.append("Нет подтверждения проверки подключений.")
+        else:
+            vk = health.get("vk") or {}
+            for method in ("wall.get", "wall.getComments"):
+                if vk.get(method) != "ok":
+                    issues.append(f"VK {method} — {vk.get(method) or 'доступ не подтверждён'}.")
+            ig = health.get("instagram") or {}
+            if not ig.get("identity"):
+                issues.append("Instagram не подтвердил подключённый аккаунт.")
+            if not ig.get("radar"):
+                issues.append("Поиск Instagram не подключён.")
+            for label, expiry in (("VK ID", vk.get("oauth_expiry")), ("Instagram", ig.get("expires"))):
+                if expiry:
+                    deadline = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+                    if deadline < local + timedelta(days=7):
+                        issues.append(f"{label} — срок токена до {deadline.date().isoformat()}.")
+            if (health.get("models") or {}).get("catalog_http") != 200:
+                issues.append("Нет подтверждения доступа к списку моделей.")
+        if local.hour >= 3:
+            if not any(r.get("channel") == "director_morning" for r in records):
+                issues.append("Утренний запуск Telegram не зарегистрирован.")
+            vk_run = next((r for r in records if r.get("channel") == "vk"), {})
+            if not vk_run:
+                issues.append("Выдача VK за сегодня не подтверждена.")
+            elif int(vk_run.get("count") or 0) < 5:
+                issues.append(f"VK — {int(vk_run.get('count') or 0)}/5. " +
+                              str(vk_run.get("reason") or "Проверьте журнал поиска.")[:180])
+        if issues:
+            st.warning("Контроль Неонии · " + " ".join(issues))
+    except Exception:
+        st.warning("Не удалось получить журнал проверки подключений Неонии.")
+
+
+def recover_daily_cards(owner, day, cards, excluded):
+    missing = {int(i) for i in day.get("candidate_ids") or [] if str(i).isdigit()} - set(cards) - excluded
+    if not missing:
+        return
+    try:
+        state, version = db._workspace_state(int(owner))
+        if not version:
+            return
+        missing -= db._blocked_ids(state) | db._sent_ids(state)
+        for card in state.get("candidates") or []:
+            if isinstance(card, dict) and str(card.get("telegram_id")).isdigit():
+                uid = int(card["telegram_id"])
+                if uid in missing:
+                    cards[uid] = card
+    except Exception:
+        # The panel reports the difference without creating a second search.
+        return

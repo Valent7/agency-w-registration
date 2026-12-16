@@ -26,3 +26,36 @@ def test_time_manual_request_and_disable_are_independent():
         app.button[0].click().run()
         assert rows[top.AUTO]["result"]["next_msk"] is None
         assert rows[top.MANUAL]["result"]["next_msk"]
+
+
+def test_director_health_and_candidate_preview_without_sending():
+    from neonia_delegation_policy import PILOT_OWNER
+    report = {"result":{"channel":"access_check", "status":"checked",
+        "vk":{"wall.get":"ok","wall.getComments":"ok","oauth_expiry":"2026-01-01T10:00:00+00:00"},
+        "instagram":{"identity":True,"radar":False},"models":{"catalog_http":200}}}
+    app = AppTest.from_string("""
+import streamlit as st
+from neonia_topup import render_director_health
+from neonia_delegation_policy import PILOT_OWNER
+from neonia_selected_source import render_candidate_card
+render_director_health(st, PILOT_OWNER)
+render_candidate_card(st,dict(source_type='telegram_chat', first_name='Анна', name='Анна',
+    username='test_example', audience_segment='Сетевой бизнес',
+    business_evidence=['https://t.me/test_example/10']),owner_name='Валентина')
+""")
+    with patch.object(top.db, "_sb_get",return_value=[report]) as get:
+        app.run()
+        assert get.call_args.args[1]["owner_telegram_id"] == f"eq.{PILOT_OWNER}"
+    assert not app.exception
+    assert "Поиск Instagram" in app.warning[0].value
+    assert any("Анна, здравствуйте!" in el.value for el in app.text)
+    assert not app.button
+
+
+def test_recover_only_missing_owner_cards_and_skip_sent():
+    cards = {1:{"name":"kept"}}
+    state = {"candidates":[{"telegram_id":i} for i in range(1,7)]}
+    with patch.object(top.db,"_workspace_state",return_value=(state,"version")), \
+         patch.object(top.db,"_blocked_ids",return_value={2}), patch.object(top.db,"_sent_ids",return_value={4}):
+        top.recover_daily_cards(17,{"candidate_ids":[1,2,3,4,5]},cards,{3})
+    assert cards == {1:{"name":"kept"},5:{"telegram_id":5}}

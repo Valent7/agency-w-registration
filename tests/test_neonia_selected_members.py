@@ -118,7 +118,7 @@ def test_public_self_introduction_can_relate_role_without_matching_display_alias
     ) is None
 
 
-def test_membership_and_original_publication_allow_introductions_without_profession():
+def test_membership_and_thanks_do_not_qualify_without_professional_evidence():
     from types import SimpleNamespace
     from datetime import datetime, timezone
 
@@ -143,8 +143,7 @@ def test_membership_and_original_publication_allow_introductions_without_profess
         cards, _, report = selected.find_candidates(
             1, state, {"summary": "Утверждённое описание аудитории"}, "offline", 5, {2, 5},
         )
-    assert [card["telegram_id"] for card in cards] == [1, 6]
-    assert all("Профессиональная деятельность не подтверждена" in card["public_info"] for card in cards)
-    assert all("audience_segment" not in card and "possible_product_benefit" not in card for card in cards)
+    assert cards == [] and report["candidate_ids"] == []
+    assert report["search_diagnostic"]["excluded"]["нет подтверждения занятия по портрету"] == 2
     assert report["search_diagnostic"]["qualified"] == 0
-    assert report["search_diagnostic"]["suggested"] == 2
+    assert report["search_diagnostic"]["suggested"] == 0

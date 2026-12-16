@@ -106,11 +106,29 @@ def _attributed_activity(activities, content, *, profile=False, name="", usernam
     return None
 
 
-def render_candidate_card(st, card):
+def daily_introduction(card, owner_name):
+    """Unsent preview only. Never infer activity from a profile check date."""
+    from neona_reglament import neona_identity
+    name = str(card.get("first_name") or "").split()
+    if not name or not re.fullmatch(r"[^\W\d_][^\W\d_’'-]*(?:[-’'][^\W\d_]+)*", name[0]):
+        return ""
+    urls = card.get("business_evidence") or []
+    if not owner_name or not any(re.fullmatch(r"https://t\.me/[A-Za-z0-9_]+/[1-9]\d*", str(url)) for url in urls):
+        return ""
+    topic = {"Сетевой бизнес":"о сетевом бизнесе", "Владельцы бизнеса":"о вашем деле",
+             "Набор и обучение команды":"о работе с командой", "Интернет-бизнес":"об онлайн-бизнесе"}.get(card.get("audience_segment"))
+    if not topic:
+        return ""
+    return f"{name[0]}, здравствуйте! {neona_identity(owner_name)} Увидела вашу публикацию {topic} в Telegram. Рада познакомиться!"
+
+
+def render_candidate_card(st, card, *, owner_name="", draft=None):
     if card.get("source_type") != "telegram_chat" or not card.get("username"):
         return
     with st.expander(card.get("name") or "Кандидат"):
         st.text(f"Контакт: @{card['username']}")
+        if card.get("source_chat_title"):
+            st.text("Источник Telegram · " + str(card["source_chat_title"]))
         st.link_button("Профиль Telegram", f"https://t.me/{card['username']}")
         for label, field in (
             ("Подтверждённое наблюдение", "public_info"),
@@ -124,10 +142,18 @@ def render_candidate_card(st, card):
         for url in card.get("business_evidence") or []:
             if isinstance(url, str) and url.startswith("https://t.me/"):
                 st.link_button("Публичное подтверждение", url)
+        draft = draft if isinstance(draft, dict) else {}
+        preview = draft.get("message") or daily_introduction(card, owner_name)
+        if preview and not draft.get("sent"):
+            st.caption("Неона · черновик первого сообщения")
+            st.text(preview)
+        elif not preview:
+            st.caption("Для полного комплекта нужны подтверждённая публикация и черновик.")
         st.text(f"Статус: {card.get('status') or 'Выдан Неонией'}")
 
 
 MEMBER_PAGE = 12
+MEMBER_PAGE_END = "Telegram вернул последнюю неполную страницу доступного списка участников."
 MESSAGE_PAGE = 60
 
 
@@ -141,6 +167,13 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_use
         if int(entity.id) != int(chat["chat_id"]) or not entity.username:
             raise RuntimeError("Telegram не подтвердил точный выбранный источник.")
         progress = dict(checkpoint)
+        # The recent member list changes independently of message history.
+        today = datetime.now(timezone.utc).date().isoformat()
+        if (progress.get("members_exhausted") and progress.get("older_exhausted")
+                and progress.get("member_stop") in (None, "", MEMBER_PAGE_END)
+                and progress.get("members_checked_day") != today):
+            progress.pop("member_stop", None)
+            progress.update(member_offset=0, members_exhausted=False)
         offset = int(progress.get("member_offset") or 0)
         members, bios, notes = [], {}, []
         if not progress.get("members_exhausted"):
@@ -154,6 +187,7 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_use
                 participants = list(getattr(page, "participants", []))
                 member_ids = {getattr(item, "user_id", None) for item in participants}
                 members = [user for user in getattr(page, "users", []) if user.id in member_ids]
+                progress["members_checked_day"] = today
                 listed = len(participants)
                 progress["member_offset"] = offset + listed
                 progress["members_exhausted"] = listed < MEMBER_PAGE
@@ -161,7 +195,7 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_use
                 if isinstance(reported_count, int):
                     progress["telegram_recent_count"] = reported_count
                 if progress["members_exhausted"]:
-                    progress["member_stop"] = "Telegram вернул последнюю неполную страницу доступного списка участников."
+                    progress["member_stop"] = MEMBER_PAGE_END
         if progress.get("members_exhausted"):
             notes.append(progress.get("member_stop") or
                          "Ранее исчерпан доступный список участников. Поиск продолжается по публикациям.")
