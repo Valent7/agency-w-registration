@@ -73,3 +73,14 @@ def test_public_wall_fallback_skips_closed_and_assigned():
         result = vk.scan_vk_delegation_sources(daily.PILOT_OWNER, configured_only=True)
     read.assert_called_once_with(3,expanded=True)
     assert result["active_context_ids"] == [3]
+
+
+def test_wall_read_retries_transient_only():
+    import vk_scout as vk
+    with patch.object(vk,"_read_vk_professional_posts",side_effect=[vk.VKScoutError("VK API wall.get: 6 — slow"),[1]]) as read, patch("time.sleep"):
+        assert vk._public_post_read(1) == ([1], "")
+        assert read.call_count == 2
+    for code, result in [(15,"private"), (5,"wall_5")]:
+        with patch.object(vk,"_read_vk_professional_posts",side_effect=vk.VKScoutError(f"VK API wall.get: {code} — details")) as read:
+            assert vk._public_post_read(1) == ([],result)
+            assert read.call_count == 1

@@ -384,6 +384,7 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
     activities = _approved_activities(approved)
     cards, checked, scanned, failures = [], 0, 0, 0
     seen = set()
+    rejected = {"profession":0, "risk_or_competitor":0, "no_attributed_activity":0}
     for group in groups[:8]:
         if not group.get("public_username") or int(group["chat_id"]) == int(primary):
             continue
@@ -407,8 +408,10 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             records = author.get("professional_messages") or []
             from vk_scout import vk_excluded_profession
             if vk_excluded_profession({}, author.get("public_info") or ""):
+                rejected["profession"] += 1
                 continue
             if any(risk_signal(m["text"]) or COMPETITOR.search(m["text"]) for m in records):
+                rejected["risk_or_competitor"] += 1
                 continue
             for record in records:
                 evidence = _attributed_activity(activities, record["text"], name=author["name"],
@@ -428,11 +431,13 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
                 handles.add(handle)
                 excluded.add(uid)
                 break
+            else:
+                rejected["no_attributed_activity"] += 1
             if len(cards) >= limit:
                 break
         if len(cards) >= limit:
             break
-    return cards, {"additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
+    return cards, {"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
                    "additional_errors":failures, "additional_found":len(cards)}
 
 
@@ -486,7 +491,12 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
             extra, stats = [], {"additional_wait":exc.seconds}
         except Exception as exc:
             extra, stats = [], {"additional_error":type(exc).__name__}
-        checkpoint["business_groups_day"] = day
+        # Permit one more attempt on a transient failure, never bypass provider waits.
+        retry = stats.get("additional_error") in ("TimeoutError", "ConnectionError") or stats.get("additional_errors")
+        if retry and checkpoint.get("business_retry_day") != day:
+            checkpoint["business_retry_day"] = day
+        else:
+            checkpoint["business_groups_day"] = day
         cards.extend(extra)
         report["candidate_ids"] = [c["telegram_id"] for c in cards]
         report["search_diagnostic"].update(stats)

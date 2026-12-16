@@ -1421,7 +1421,11 @@ async def _discover_public_business_groups(session_string, *, network_first=Fals
                     "public_username": username, "type": "Супергруппа",
                     "participants_count": getattr(entity, "participants_count", 0),
                 })
-        return list(groups.values())[:8]
+        choices = list(groups.values())
+        if network_first and len(choices) > 8:
+            start = (datetime.now(timezone.utc).toordinal() * 37) % len(choices)
+            choices = choices[start:] + choices[:start]
+        return choices[:8]
     finally:
         await client.disconnect()
 
