@@ -1216,6 +1216,23 @@ def _read_vk_professional_posts(user_id: int, *, expanded: bool = False) -> list
     return sorted(evidence, key=lambda entry: entry["timestamp"], reverse=True)[:8]
 
 
+def _public_post_read(uid):
+    import time
+    for attempt in range(2):
+        try:
+            return _read_vk_professional_posts(uid, expanded=True), ""
+        except (VKScoutError, requests.RequestException) as exc:
+            match = re.search(r"wall\.get: (?:HTTP )?(\d+)\b", str(exc))
+            code = match.group(1) if match else type(exc).__name__
+            if code in {"15","18","30","200","201","203"}:
+                return [], "private"
+            transient = isinstance(exc, (requests.Timeout, requests.ConnectionError)) or code in {
+                "6", "10", "500", "502", "503", "504"}
+            if attempt or not transient:
+                return [], "wall_" + code
+            time.sleep(2)
+
+
 def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=False):
     """Discover and qualify public authors before persisting owner-scoped sources."""
     configured = load_vk_sources(owner_id)
@@ -1239,6 +1256,7 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
     candidates = {}
     examined = set()
     public_authors = {}
+    private = 0
     author_reads = 0
     excluded = (_used_vk_ids() | _owner_processed_vk_ids(owner_id)) if configured_only else set()
     checked = 0
@@ -1282,12 +1300,12 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
         authors.sort(key=lambda uid: not _vk_recent_activity(public_authors[uid])["active"])
         for uid in authors[:20]:
             time.sleep(0.45)
-            try:
-                posts = _read_vk_professional_posts(uid, expanded=True)
-            except (VKScoutError, requests.RequestException) as exc:
-                if re.search(r"wall\.get: (?:15|18|30|200|201|203)\s", str(exc)):
-                    continue
-                errors.append("author_wall_unavailable")
+            posts, error = _public_post_read(uid)
+            if error == "private":
+                private += 1
+                continue
+            if error:
+                errors.append(error)
                 break
             author_reads += 1
             if not posts:
@@ -1318,6 +1336,8 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=Fals
         "sources_checked": checked, "sources_discovered": len(discovered),
         "candidates_found": len(candidates), "candidates_saved": saved,
         "active_context_ids": list(candidates), "author_walls_read": author_reads,
+        "public_authors": len(public_authors), "private": private, "history": len(examined & excluded),
+        "wall_errors": [e for e in errors if e.startswith("wall_")],
         "scan_exclusions": {"Без подтверждённой роли, процесса или свежей активности": len(examined) - len(candidates)},
         "errors": errors,
     }

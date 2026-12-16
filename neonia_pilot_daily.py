@@ -312,6 +312,7 @@ def _run_vk():
         reason = "" if drafts == 5 else "Подготовлены не все черновики."
     return {"status": "prepared" if count == drafts == 5 else "shortfall",
             "count": count, "drafts": drafts, "reason": reason, "sources": scan.get("sources_checked", 0),
+            "diagnostics": {k:scan.get(k) for k in ("public_authors","private","history","wall_errors")},
             "walls": scan.get("author_walls_read", 0), "found": scan.get("candidates_found", 0), "analyzed": scored.get("analyzed", 0),
             "errors": len(scan.get("errors", [])), "excluded": scan.get("scan_exclusions", {})}
 
