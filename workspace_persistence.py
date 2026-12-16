@@ -639,6 +639,29 @@ QUEUE_FIELDS = (
 )
 
 
+def _merge_candidate_statuses(initial, local, remote):
+    """Only reapply local status changes. Never resurrect removed cards."""
+    if not all(isinstance(items, list) for items in (initial, local, remote)):
+        return None
+    def indexed(items):
+        return {str(c["telegram_id"]): c for c in items if isinstance(c, dict) and c.get("telegram_id")}
+    before, edited, live = map(indexed, (initial, local, remote))
+    if any(len(index) != len(items) for index, items in zip((before, edited, live), (initial, local, remote))):
+        return None
+    if list(before) != list(edited):
+        return None
+    for uid, card in edited.items():
+        old = before[uid]
+        if old == card:
+            continue
+        if {k:v for k,v in old.items() if k != "status"} != {k:v for k,v in card.items() if k != "status"}:
+            return None
+        if uid not in live or "status" not in card or live[uid].get("status") not in (old.get("status"),card["status"]):
+            return None
+        live[uid] = {**live[uid], "status":card["status"]}
+    return list(live.values())
+
+
 def _merge_search_queue(state, baseline, durable):
     merged = dict(state)
     for field in QUEUE_FIELDS:
@@ -646,6 +669,11 @@ def _merge_search_queue(state, baseline, durable):
         if local == initial:
             merged[field] = remote
         elif remote != initial and remote != local:
+            if field == "candidates":
+                updated = _merge_candidate_statuses(initial, local, remote)
+                if updated is not None:
+                    merged[field] = updated
+                    continue
             raise RuntimeError("Очередь уже обновлена в другой вкладке. Обновите кабинет перед поиском.")
     remote_dismissals = [
         event for event in durable.get("story_rotation_history", [])

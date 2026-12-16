@@ -127,7 +127,7 @@ def render_director_health(st, owner):
     try:
         rows = db._sb_get(TABLE, {
             "owner_telegram_id": f"eq.{int(owner)}", "task_kind": "eq.neonia_v85_scan_run",
-            "result->>day": f"eq.{local.date().isoformat()}",
+            "updated_at": "gte." + local.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(),
             "result->>channel": "in.(access_check,vk,director_morning,manual_topup,personal_topup)",
             "select": "result,updated_at", "order": "updated_at.desc",
         })
@@ -157,9 +157,23 @@ def render_director_health(st, owner):
         if local.hour >= 3:
             if not any(r.get("channel") == "director_morning" for r in records):
                 issues.append("Утренний запуск Telegram не зарегистрирован.")
+            run = next((r for r in records if r.get("channel") in
+                        ("director_morning", "manual_topup", "personal_topup")), None)
+            if run:
+                partners = run.get("partners") or {}
+                size = len(set(partners.get("candidate_ids") or []))
+                if size < 5:
+                    if not run.get("status"):
+                        issues.append("Поиск Telegram начат, завершение не подтверждено.")
+                    elif run.get("error") or not partners.get("ok"):
+                        issues.append("Сбой поиска Telegram. Проверьте авторизацию и источник.")
+                    else:
+                        issues.append(f"Telegram — {size}/5. Для остальных нет новых подтверждённых профилей.")
             vk_run = next((r for r in records if r.get("channel") == "vk"), {})
             if not vk_run:
                 issues.append("Выдача VK за сегодня не подтверждена.")
+            elif not vk_run.get("status"):
+                issues.append("Поиск VK начат, завершение не подтверждено.")
             elif int(vk_run.get("count") or 0) < 5:
                 issues.append(f"VK — {int(vk_run.get('count') or 0)}/5. " +
                               str(vk_run.get("reason") or "Проверьте журнал поиска.")[:180])

@@ -8967,6 +8967,8 @@ if telegram_login_valid or remembered_data:
 
         if main_section == "☀️ День":
             st.markdown("### ☀️ Мой день")
+            from neonia_topup import render_director_health
+            render_director_health(st, telegram_id)
 
             berlin_today = datetime.now(ZoneInfo("Europe/Berlin")).date()
             mood_of_the_day = daily_mood_for_date(berlin_today)
