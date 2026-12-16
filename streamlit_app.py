@@ -10837,10 +10837,7 @@ if telegram_login_valid or remembered_data:
                     # --------------------------------------------------
                     # Рабочий экран Неоны должен оставаться отзывчивым.
                     # На обычном rerun только читаем уже найденных людей.
-                    weekly_neona_day = ensure_weekly_candidates_for_neona(
-                        telegram_id,
-                        prepare_candidates_fn=prepare_candidates_for_stagirite,
-                    )
+                    weekly_neona_day = ensure_weekly_candidates_for_neona(telegram_id)
 
                     candidate_results = st.session_state.get(
                         candidates_key,
@@ -10987,6 +10984,8 @@ if telegram_login_valid or remembered_data:
 
                     # --------------------------------------------------
                     from neonia_topup import render as render_topup
+                    from neonia_topup import render_director_health
+                    render_director_health(st, telegram_id)
                     render_topup(st, telegram_id, "neona")
                     # Сегодняшняя пятёрка Стагирита прямо у Неоны.
                     # --------------------------------------------------
@@ -10994,6 +10993,9 @@ if telegram_login_valid or remembered_data:
                         isinstance(weekly_neona_day, dict)
                         and weekly_neona_day.get("active")
                     ):
+                        from neonia_topup import recover_daily_cards
+                        recover_daily_cards(telegram_id, weekly_neona_day, candidate_by_id, excluded_candidate_ids)
+                        saved_daily_ids = set()
                         daily_candidate_ids = []
                         for raw_id in (
                             weekly_neona_day.get("candidate_ids", [])
@@ -11003,6 +11005,7 @@ if telegram_login_valid or remembered_data:
                                 candidate_id = int(raw_id)
                             except (TypeError, ValueError):
                                 continue
+                            saved_daily_ids.add(candidate_id)
                             if (
                                 candidate_id in candidate_by_id
                                 and candidate_id not in daily_candidate_ids
@@ -11029,29 +11032,27 @@ if telegram_login_valid or remembered_data:
                         daily_target_value = int(
                             weekly_neona_day.get("daily_target", 5) or 5
                         )
-                        current_daily_count = len(daily_candidate_ids)
-
-                        if current_daily_count >= daily_target_value:
+                        current_daily_count = len(saved_daily_ids)
+                        if current_daily_count > len(daily_candidate_ids):
+                            st.warning(
+                                f"В списке на сегодня — {current_daily_count}. "
+                                f"Доступно карточек — {len(daily_candidate_ids)}. "
+                                "Обновите страницу, чтобы повторно загрузить данные."
+                            )
+                        elif current_daily_count >= daily_target_value:
                             st.success(
                                 f"✅ Рабочая пятёрка собрана: "
                                 f"{current_daily_count}/{daily_target_value}."
                             )
+                        elif current_daily_count:
+                            st.info(f"Сегодня найдено {current_daily_count} из {daily_target_value}.")
+                        elif weekly_neona_day.get("ok") is False:
+                            st.error("Не удалось получить список кандидатов на сегодня.")
                         else:
-                            if current_daily_count == 0:
-                                st.error(
-                                    "Сегодня подходящих новых кандидатов пока нет. "
-                                    "Повторный поиск в той же группе не гарантирует "
-                                    "результат. Неония продолжит в выбранном источнике. "
-                                    "Источник можно изменить в настройках Неонии."
-                                )
-                            else:
-                                st.warning(
-                                    f"Сейчас найдено {current_daily_count} из "
-                                    f"{daily_target_value}. Уже найденные люди "
-                                    "доступны для работы сразу — добор больше "
-                                    "не блокирует страницу."
-                                )
+                            message = str(weekly_neona_day.get("message") or "").strip()
+                            st.info(message or "В списке на сегодня пока нет кандидатов.")
 
+                        if current_daily_count < daily_target_value:
                             if st.button(
                                 f"🔄 Добрать ещё "
                                 f"{max(0, daily_target_value - current_daily_count)}",
@@ -11081,16 +11082,15 @@ if telegram_login_valid or remembered_data:
                         if topup_feedback:
                             st.info(topup_feedback)
 
-                        st.caption(
-                            "Выберите любого из уже найденных людей — Неона "
-                            "сразу подготовит первое сообщение. Ждать 5/5 не нужно."
-                        )
-
                         if daily_available_ids:
+                            st.caption("Выберите человека, чтобы открыть первое сообщение у Неоны.")
                             from neonia_selected_source import render_candidate_card
 
                             for contact_id in daily_available_ids:
-                                render_candidate_card(st, candidate_by_id[contact_id])
+                                render_candidate_card(
+                                    st, candidate_by_id[contact_id], owner_name=first_name,
+                                    draft=drafts_for_today.get(contact_id, drafts_for_today.get(str(contact_id))),
+                                )
                             chosen_daily_ids = st.multiselect(
                                 "Кого сегодня взять в работу",
                                 options=daily_available_ids,
@@ -11599,20 +11599,6 @@ if telegram_login_valid or remembered_data:
                                     f"сообщения действительно готовы: "
                                     f"{len(ready_message_ids)}."
                                 )
-                        else:
-                            message = str(
-                                weekly_neona_day.get("message")
-                                or ""
-                            ).strip()
-                            st.info(
-                                message
-                                or (
-                                    "Сегодня Стагирит не нашёл новых "
-                                    "пригодных активных контактов. "
-                                    "Он попробует снова при следующем "
-                                    "открытии Неоны."
-                                )
-                            )
 
                     if (
                         isinstance(weekly_neona_day, dict)

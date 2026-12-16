@@ -5282,6 +5282,31 @@ DAILY_CANDIDATE_TASK_KIND = "daily_candidates"
 DAILY_CANDIDATE_ASSIGNMENT = "Ежедневная рабочая пятёрка Стагирита"
 
 
+def _candidate_task_rows(owner_id: int, task_id: str = "") -> list[dict] | None:
+    """Filter before limiting. A failed read must never create a second feed."""
+    if not _db_available():
+        return _load_tasks(owner_id)[0]
+    import telegram_scout_worker as storage
+
+    params = {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "task_kind": "eq.daily_candidates",
+        "select": "*", "order": "updated_at.desc,id.desc", "limit": 1,
+    }
+    try:
+        if task_id:
+            return storage._sb_get("agency_stagirite_tasks", {
+                **params, "task_kind": "in.(daily_candidates,meetings)", "id": f"eq.{task_id}",
+            })
+        today = datetime.now(BERLIN).date().isoformat()
+        rows = storage._sb_get("agency_stagirite_tasks", {
+            **params, f"result->daily_candidate_feed->daily_batches->{today}": "not.is.null",
+        })
+        return rows or storage._sb_get("agency_stagirite_tasks", params)
+    except requests.RequestException:
+        return None
+
+
 def _daily_candidate_task(owner_id: int) -> dict[str, Any] | None:
     """Постоянная фоновая задача Стагирита для ежедневной рабочей пятёрки.
 
@@ -5290,7 +5315,9 @@ def _daily_candidate_task(owner_id: int) -> dict[str, Any] | None:
     работает с уже сохранённым пулом и показывает результат пользователю сам.
     """
     owner_id = int(owner_id)
-    tasks, _ = _load_tasks(owner_id)
+    tasks = _candidate_task_rows(owner_id)
+    if tasks is None:
+        return None
 
     for raw in tasks:
         if not isinstance(raw, dict):
@@ -5327,7 +5354,9 @@ def _daily_candidate_task(owner_id: int) -> dict[str, Any] | None:
     }
     _save_task(owner_id, task)
 
-    tasks, _ = _load_tasks(owner_id)
+    tasks = _candidate_task_rows(owner_id)
+    if tasks is None:
+        return None
     for raw in tasks:
         if not isinstance(raw, dict):
             continue
@@ -5903,7 +5932,9 @@ def remove_candidate_from_daily_neonia(
     candidate_id = int(candidate_id)
     task_id = str(task_id or "").strip()
 
-    tasks, _ = _load_tasks(owner_id)
+    tasks = _candidate_task_rows(owner_id, task_id) if task_id else []
+    if tasks is None:
+        return {"ok": False, "removed": False, "candidate_ids": []}
     task = None
     if task_id:
         task = next(
@@ -6000,7 +6031,7 @@ def accept_weekly_candidates_for_neona(
     if not task_id or not chosen:
         return {"ok": False, "selected_ids": []}
 
-    tasks, _ = _load_tasks(owner_id)
+    tasks = _candidate_task_rows(owner_id, task_id) or []
     task = next(
         (
             item
