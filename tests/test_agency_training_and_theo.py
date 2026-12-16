@@ -39,6 +39,16 @@ class TeamScheduleTests(unittest.TestCase):
         self.assertEqual(len(agency_team_schedule.effective_blocks([b], date(2026, 11, 13))), 1)
 
 class VKMeetingRepliesTests(unittest.TestCase):
+    def setUp(self):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                instant = cls(2026, 12, 14, 8, tzinfo=UTC)
+                return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+        clock = patch.object(theo, "datetime", Clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def context(self):
         return {
             "requested_date": "2026-12-15",
@@ -180,7 +190,7 @@ class VKMeetingRepliesTests(unittest.TestCase):
             "json": lambda self: [],
         })()
         cfg = SimpleNamespace(supabase_url="https://example.invalid")
-        with patch.object(neona.core, "_list_meetings", side_effect=matching), \
+        with patch.object(neona, "datetime", theo.datetime), patch.object(neona.core, "_list_meetings", side_effect=matching), \
              patch.object(neona.core, "_headers", return_value={}), \
              patch.object(neona.requests, "get", return_value=fake_json):
             self.assertTrue(neona._slot_free_with_buffer(
