@@ -55,3 +55,21 @@ def test_additional_groups_require_public_attributable_evidence_and_exclude_hist
     assert read.await_count == 1 and read.call_args.kwargs["public_only"]
     assert stats["additional_found"] == 1 and cards[0]["telegram_id"] == 13
     assert cards[0]["business_evidence"] == ["https://t.me/other/13"]
+
+
+def test_public_wall_fallback_skips_closed_and_assigned():
+    import time
+    import vk_scout as vk
+    people = [{"vk_user_id":n,"source_community_id":12,"can_write_private_message":True,
+               "raw_profile":{"is_closed":n==2}} for n in (1,2,3)]
+    post = {"url":"https://vk.com/wall3_5","text":"Я руководитель отдела. Обучаю новых партнёров.",
+            "timestamp":int(time.time())}
+    with patch.object(vk,"load_vk_sources",return_value=[{"community_id":12}]), \
+         patch.object(vk,"_sb_get",return_value=[]), patch.object(vk,"_used_vk_ids",return_value={1}), \
+         patch.object(vk,"_owner_processed_vk_ids",return_value=set()), \
+         patch.object(vk,"fetch_vk_active_commenters",return_value={"members":people}), \
+         patch.object(vk,"_read_vk_professional_posts",return_value=[post]) as read, \
+         patch.object(vk,"save_vk_candidates",return_value=1), patch("time.sleep"):
+        result = vk.scan_vk_delegation_sources(daily.PILOT_OWNER, configured_only=True)
+    read.assert_called_once_with(3,expanded=True)
+    assert result["active_context_ids"] == [3]

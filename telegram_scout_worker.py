@@ -1400,7 +1400,7 @@ async def _accessible_group_catalog(
         await client.disconnect()
 
 
-async def _discover_public_business_groups(session_string):
+async def _discover_public_business_groups(session_string, *, network_first=False):
     api_id, api_hash = _telegram_api_credentials()
     client = TelegramClient(StringSession(session_string), api_id, api_hash, flood_sleep_threshold=0)
     await client.connect()
@@ -1408,7 +1408,9 @@ async def _discover_public_business_groups(session_string):
         if not await client.is_user_authorized():
             return []
         groups = {}
-        for query in ("бизнес партнёры", "предприниматели деловые предложения", "представители бизнес"):
+        queries = (("сетевой маркетинг", "млм чат", "бизнес партнёры") if network_first else
+                   ("бизнес партнёры", "предприниматели деловые предложения", "представители бизнес"))
+        for query in queries:
             result = await client(SearchRequest(q=query, limit=12))
             for entity in result.chats:
                 username = str(getattr(entity, "username", "") or "")

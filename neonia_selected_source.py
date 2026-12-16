@@ -379,10 +379,11 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
 async def _additional_public_cards(session, primary, approved, excluded, handles, limit):
     """Director only. Never join groups, inspect private chats, or write to Telegram."""
     from neonia_chat_daily_worker import _read_active_group_authors
-    groups = await storage._discover_public_business_groups(session)
+    groups = await storage._discover_public_business_groups(session, network_first=True)
     api_id, api_hash = storage._telegram_api_credentials()
     activities = _approved_activities(approved)
     cards, checked, scanned, failures = [], 0, 0, 0
+    seen = set()
     for group in groups[:8]:
         if not group.get("public_username") or int(group["chat_id"]) == int(primary):
             continue
@@ -402,7 +403,11 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             handle = _normalized(author.get("username"))
             if not handle or handle in handles or uid in excluded:
                 continue
+            seen.add(uid)
             records = author.get("professional_messages") or []
+            from vk_scout import vk_excluded_profession
+            if vk_excluded_profession({}, author.get("public_info") or ""):
+                continue
             if any(risk_signal(m["text"]) or COMPETITOR.search(m["text"]) for m in records):
                 continue
             for record in records:
@@ -427,7 +432,7 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
                 break
         if len(cards) >= limit:
             break
-    return cards, {"additional_groups":checked, "additional_posts":scanned,
+    return cards, {"additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
                    "additional_errors":failures, "additional_found":len(cards)}
 
 
@@ -469,7 +474,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     day = datetime.now(timezone.utc).date().isoformat()
     need = min(desired_count, 5) - len(cards)
     if (owner_id == PILOT_OWNER and need > 0 and checkpoint.get("older_exhausted")
-            and checkpoint.get("members_exhausted") and checkpoint.get("additional_day") != day):
+            and checkpoint.get("members_exhausted") and checkpoint.get("business_groups_day") != day):
         handles = {_normalized(c.get("username")) for c in [*(state.get("candidates") or []), *cards]}
         try:
             extra, stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
@@ -481,12 +486,17 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
             extra, stats = [], {"additional_wait":exc.seconds}
         except Exception as exc:
             extra, stats = [], {"additional_error":type(exc).__name__}
-        checkpoint["additional_day"] = day
+        checkpoint["business_groups_day"] = day
         cards.extend(extra)
         report["candidate_ids"] = [c["telegram_id"] for c in cards]
         report["search_diagnostic"].update(stats)
+        report["search_diagnostic"].update(suggested=len(cards), qualified=len(cards))
         report["search_diagnostic"]["additional_source_ids"] = list({c["source_chat_id"] for c in extra})
         report["message"] += f" Дополнительные открытые группы: {stats.get('additional_groups', 0)}, найдено {len(extra)}."
+    if report["search_diagnostic"].get("additional_groups") is not None:
+        checkpoint["business_group_result"] = report["message"]
+    elif checkpoint.get("business_groups_day") == day and checkpoint.get("business_group_result") and not cards:
+        report["message"] = checkpoint["business_group_result"]
     cards = [{**c, "selected_source_search_saved":not c.get("additional_source")} for c in cards]
     for _ in range(3):
         live, version = storage._workspace_state(owner_id)
