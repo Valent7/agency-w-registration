@@ -399,6 +399,95 @@ def _director_morning_results(*, owner_id=PILOT_OWNER):
 
 
 
+def _director_access_check():
+    """Only verified owner connections. Never log API payloads or access tokens."""
+    import requests
+    import time
+    from instagram_auth_tools import fetch_instagram_profile
+
+    owner = PILOT_OWNER
+    def rows(table, fields, **filters):
+        return telegram._sb_get(table, {"owner_telegram_id": f"eq.{owner}", "select": fields, **filters})
+
+    def vk():
+        token = os.getenv("VK_SERVICE_TOKEN")
+        sources = rows("agency_vk_sources", "community_id", active="eq.true", order="priority.desc")
+        result = {"sources": len(sources)}
+        auth = rows("agency_vk_oauth_tokens", "scope,access_expires_at")
+        if auth:
+            result["oauth_expiry"] = auth[0].get("access_expires_at")
+        if not token or not sources:
+            return {**result, "reason": "missing_service_token_or_sources"}
+        def probe(method, **params):
+            response = requests.post("https://api.vk.com/method/" + method,
+                data={**params, "access_token": token, "v": os.getenv("VK_API_VERSION") or "5.199"},
+                timeout=10, allow_redirects=False)
+            response.raise_for_status()
+            body = response.json()
+            code = (body.get("error") or {}).get("error_code")
+            result[method] = "ok" if "response" in body else str(int(code or -1))
+            return body.get("response") or {}
+        for source in sources:
+            group = -abs(int(source["community_id"]))
+            wall = probe("wall.get", owner_id=group, count=3)
+            if result["wall.get"] != "ok":
+                break
+            posts = wall.get("items") or []
+            if posts:
+                time.sleep(0.45)
+                probe("wall.getComments", owner_id=group, post_id=int(posts[0]["id"]), count=1)
+                break
+            time.sleep(0.45)
+        return result
+
+    def instagram():
+        accounts = rows("agency_instagram_connections", "instagram_account_id,access_token_encrypted,token_expires_at", status="eq.connected")
+        radar = rows("agency_instagram_radar_connections", "status", status="eq.connected")
+        if len(accounts) != 1:
+            return {"identity": False, "radar": bool(radar)}
+        account = accounts[0]
+        token = telegram._decrypt_text(account["access_token_encrypted"])
+        profile = fetch_instagram_profile(token)
+        uid = str(account["instagram_account_id"] or "")
+        return {"identity": bool(uid and uid in (profile["id"], profile["user_id"])),
+                "radar": bool(radar), "expires": account["token_expires_at"]}
+
+    def models():
+        key = os.getenv("OPENAI_API_KEY")
+        if not key:
+            return {"configured": False}
+        response = requests.get("https://api.openai.com/v1/models",
+            headers={"Authorization": "Bearer " + key}, timeout=10, allow_redirects=False)
+        return {"catalog_http": response.status_code}
+
+    report = {}
+    for name, check in (("vk", vk), ("instagram", instagram), ("models", models)):
+        for attempt in range(2):
+            try:
+                report[name] = check()
+                break
+            except Exception as exc:
+                if not attempt and isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+                    time.sleep(2)
+                    continue
+                report[name] = {"error": type(exc).__name__}
+                break
+    return {"status": "checked", **report}
+
+
+def check_director_connections(now=None):
+    local = (now or datetime.now(timezone.utc)).astimezone(BERLIN)
+    if local.hour < 2 or getattr(check_director_connections, "checked", None) == local.date():
+        return
+    if not morning_access(PILOT_OWNER):
+        return
+    receipt = _channel("access_check", _director_access_check, local.date())
+    if receipt.get("status") == "checked":
+        check_director_connections.checked = local.date()
+    else:
+        print("[StagiriteMorning] access_check=" + str(receipt.get("status")), flush=True)
+
+
 def morning_cycle(now=None):
     """One initial morning run per account. Personal top-ups have their own journal."""
     zone = ZoneInfo("Europe/Moscow")

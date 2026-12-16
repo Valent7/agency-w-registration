@@ -128,6 +128,7 @@ def render_candidate_card(st, card):
 
 
 MEMBER_PAGE = 12
+MEMBER_PAGE_END = "Telegram вернул последнюю неполную страницу доступного списка участников."
 MESSAGE_PAGE = 60
 
 
@@ -141,6 +142,13 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_use
         if int(entity.id) != int(chat["chat_id"]) or not entity.username:
             raise RuntimeError("Telegram не подтвердил точный выбранный источник.")
         progress = dict(checkpoint)
+        # The recent member list changes independently of message history.
+        today = datetime.now(timezone.utc).date().isoformat()
+        if (progress.get("members_exhausted") and progress.get("older_exhausted")
+                and progress.get("member_stop") in (None, "", MEMBER_PAGE_END)
+                and progress.get("members_checked_day") != today):
+            progress.pop("member_stop", None)
+            progress.update(member_offset=0, members_exhausted=False)
         offset = int(progress.get("member_offset") or 0)
         members, bios, notes = [], {}, []
         if not progress.get("members_exhausted"):
@@ -154,6 +162,7 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_use
                 participants = list(getattr(page, "participants", []))
                 member_ids = {getattr(item, "user_id", None) for item in participants}
                 members = [user for user in getattr(page, "users", []) if user.id in member_ids]
+                progress["members_checked_day"] = today
                 listed = len(participants)
                 progress["member_offset"] = offset + listed
                 progress["members_exhausted"] = listed < MEMBER_PAGE
@@ -161,7 +170,7 @@ async def _read(session, api_id, api_hash, chat, checkpoint, excluded, known_use
                 if isinstance(reported_count, int):
                     progress["telegram_recent_count"] = reported_count
                 if progress["members_exhausted"]:
-                    progress["member_stop"] = "Telegram вернул последнюю неполную страницу доступного списка участников."
+                    progress["member_stop"] = MEMBER_PAGE_END
         if progress.get("members_exhausted"):
             notes.append(progress.get("member_stop") or
                          "Ранее исчерпан доступный список участников. Поиск продолжается по публикациям.")
