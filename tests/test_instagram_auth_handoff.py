@@ -82,6 +82,16 @@ class InstagramServerIssuedStateTests(unittest.TestCase):
         exec(compile(ast.Module(body=selected, type_ignores=[]), "instagram_webhook.py", "exec"), env)
         return env
 
+    def test_radar_and_direct_states_are_not_interchangeable(self):
+        env = self._backend()
+        for radar, purpose in ((True, "agency_w_instagram_radar_connect"), (False, "agency_w_instagram_connect")):
+            data = json.dumps({"owner_id":123,"purpose":purpose}).encode()
+            state = env["_instagram_cipher"]().encrypt(data).decode()
+            decode = env["_decode_instagram_state"]
+            self.assertEqual(decode(state, radar=radar)["owner_id"], 123)
+            with self.assertRaises(RuntimeError):
+                decode(state, radar=not radar)
+
     def test_oauth_state_created_and_decrypted_with_same_backend_key(self):
         env = self._backend()
         signed = create_signed_handoff(123, "Эльза", KEY)
