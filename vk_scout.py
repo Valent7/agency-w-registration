@@ -1216,7 +1216,7 @@ def _read_vk_professional_posts(user_id: int, *, expanded: bool = False) -> list
     return sorted(evidence, key=lambda entry: entry["timestamp"], reverse=True)[:8]
 
 
-def scan_vk_delegation_sources(owner_id, *, max_sources=10):
+def scan_vk_delegation_sources(owner_id, *, max_sources=10, configured_only=False):
     """Discover and qualify public authors before persisting owner-scoped sources."""
     configured = load_vk_sources(owner_id)
     # Preserve disabled sources, even if provider search returns them again.
@@ -1227,7 +1227,7 @@ def scan_vk_delegation_sources(owner_id, *, max_sources=10):
     errors = []
     discovered = []
     try:
-        discovered = [
+        discovered = [] if configured_only else [
             source for source in search_vk_communities(owner_id, queries=(
                 "ищем региональных представителей", "ищем бизнес партнёров",
                 "предприниматели деловые предложения", "обучение команды бизнес",

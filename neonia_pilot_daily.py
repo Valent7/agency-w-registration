@@ -254,27 +254,66 @@ def _previous_vk_offsets():
 
 
 def _run_vk():
-    from vk_scout_worker import _sb_get, top_up_vk_owner_now
+    """Only configured communities and local evidence scoring, never paid fallback."""
+    from vk_scout import scan_vk_delegation_sources, score_vk_candidates, load_today_vk_assignments
+    from vk_quality_daily import ensure_quality_vk_assignments
+    from neonia_delegation_policy import approved_for_owner, vk_delegation_proof
+    from vk_scout_worker import _load_target_profiles
+    from neona_reglament import neona_identity
 
-    matches = _sb_get("agency_members", {
-        "telegram_id": f"eq.{PILOT_OWNER}", "select": "member_code", "limit": 2,
+    target = _load_target_profiles([PILOT_OWNER]).get(PILOT_OWNER)
+    if not approved_for_owner(PILOT_OWNER, target):
+        return {"status": "blocked", "reason": "Нет утверждённого портрета VK."}
+    matches = telegram._sb_get("agency_members", {
+        "telegram_id": f"eq.{PILOT_OWNER}", "select": "member_code,first_name", "limit": 2,
     })
     if len(matches) != 1 or not matches[0].get("member_code"):
         raise RuntimeError("Pilot membership cannot be verified")
-    result = top_up_vk_owner_now(
-        PILOT_OWNER, matches[0]["member_code"], require_delegation=True,
-        source_offsets=_previous_vk_offsets(),
-    )
-    return {
-        "status": "prepared" if result["complete"] else "shortfall",
-        "count": result["count"], "created": result["created"],
-        "analyzed": result["analyzed"], "passed_threshold": result["passed_threshold"],
-        "complete": result["complete"], "scan_found": result["scan_found"],
-        "author_walls_read": result["author_walls_read"], "scan_exclusions": result["scan_exclusions"],
-        "reason": result["reason"], "scan_stages": result["scan_stages"],
-        "scan_saved": result["scan_saved"], "scan_errors": result["scan_errors"],
-        "source_offsets": result["source_offsets"], "manual_review": result["manual_review"],
-    }
+    member = matches[0]
+    def prepare():
+        return ensure_quality_vk_assignments(PILOT_OWNER, member["member_code"], limit=5,
+            min_score=50, expanded=True, passport_version=target["marketing_passport_version"],
+            marketing_project_id=target["marketing_project_id"])
+    prepared = prepare()
+    scan, scored = {}, {}
+    if not prepared.get("complete") and not (prepared.get("diagnostics") or {}).get("insert_errors"):
+        scan = scan_vk_delegation_sources(PILOT_OWNER, max_sources=10, configured_only=True)
+        scored = score_vk_candidates(PILOT_OWNER, target, ask_openai_fn=None, local_delegation=True,
+            reanalyze_exhausted=False, priority_ids=scan.get("active_context_ids"), limit=100, min_score=50)
+        prepared = prepare()
+    cards = load_today_vk_assignments(PILOT_OWNER)
+    drafts = 0
+    for card in cards:
+        if card.get("invited_at") or card.get("status") not in ("reserved", "prepared"):
+            continue
+        if card.get("invitation_text"):
+            drafts += 1
+            continue
+        proof = vk_delegation_proof(card)
+        name = str(card.get("first_name") or "").strip()
+        if not proof or not name or not member.get("first_name"):
+            continue
+        date = datetime.fromtimestamp(int(proof["timestamp"]), BERLIN).strftime("%d.%m")
+        identity = neona_identity(member["first_name"])
+        text = f"{name}, здравствуйте! {identity} Увидела вашу запись от {date} во ВКонтакте. Рада познакомиться!"
+        saved = telegram._sb_patch("agency_vk_assignments", {
+            "id": f"eq.{card['id']}", "owner_telegram_id": f"eq.{PILOT_OWNER}",
+            "vk_user_id": f"eq.{card['vk_user_id']}", "status": "in.(reserved,prepared)",
+            "invitation_text": "is.null", "invited_at": "is.null", "daily_position": "not.is.null",
+        }, {"invitation_text": text, "prepared_at": datetime.now(timezone.utc).isoformat()})
+        drafts += int(bool(saved and saved[0].get("invitation_text") == text))
+    count = len({c["vk_user_id"] for c in cards if not c.get("invited_at") and c.get("status") in ("reserved", "prepared")})
+    reason = "Не хватило новых профилей с подтверждённой деятельностью и свежей активностью."
+    if (prepared.get("diagnostics") or {}).get("insert_errors"):
+        reason = "Не удалось сохранить карточки VK."
+    elif scan.get("errors"):
+        reason = "Часть источников VK недоступна."
+    elif count == 5:
+        reason = "" if drafts == 5 else "Подготовлены не все черновики."
+    return {"status": "prepared" if count == drafts == 5 else "shortfall",
+            "count": count, "drafts": drafts, "reason": reason, "sources": scan.get("sources_checked", 0),
+            "found": scan.get("candidates_found", 0), "analyzed": scored.get("analyzed", 0),
+            "errors": len(scan.get("errors", [])), "excluded": scan.get("scan_exclusions", {})}
 
 
 def _run_telegram():
@@ -442,15 +481,18 @@ def _director_access_check():
 
     def instagram():
         accounts = rows("agency_instagram_connections", "instagram_account_id,access_token_encrypted,token_expires_at", status="eq.connected")
-        radar = rows("agency_instagram_radar_connections", "status", status="eq.connected")
+        try:
+            radar = rows("agency_instagram_radar_connections", "status", status="eq.connected")
+        except requests.HTTPError:
+            radar = None
         if len(accounts) != 1:
-            return {"identity": False, "radar": bool(radar)}
+            return {"identity": False, "radar": None if radar is None else bool(radar)}
         account = accounts[0]
         token = telegram._decrypt_text(account["access_token_encrypted"])
         profile = fetch_instagram_profile(token)
         uid = str(account["instagram_account_id"] or "")
         return {"identity": bool(uid and uid in (profile["id"], profile["user_id"])),
-                "radar": bool(radar), "expires": account["token_expires_at"]}
+                "radar": None if radar is None else bool(radar), "expires": account["token_expires_at"]}
 
     def models():
         key = os.getenv("OPENAI_API_KEY")
@@ -481,8 +523,16 @@ def check_director_connections(now=None):
         return
     if not morning_access(PILOT_OWNER):
         return
-    receipt = _channel("access_check", _director_access_check, local.date())
+    receipt = _channel("access_check", _director_access_check, local.date(), slot=1)
     if receipt.get("status") == "checked":
+        vk = receipt.get("vk") or {}
+        if (vk.get("wall.get") == vk.get("wall.getComments") == "ok"
+                and os.getenv("VK_SERVICE_TOKEN") and not os.getenv("VK_SCOUT_ACCESS_TOKEN")):
+            import threading
+            def run():
+                result = _channel("vk", _run_vk, local.date())
+                print("[StagiriteMorning] vk=" + str(result.get("status")), flush=True)
+            threading.Thread(target=run, name="director-vk-daily", daemon=True).start()
         check_director_connections.checked = local.date()
     else:
         print("[StagiriteMorning] access_check=" + str(receipt.get("status")), flush=True)

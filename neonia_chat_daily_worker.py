@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from telethon import TelegramClient
+from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
 
 from neonia_daily_source import (
@@ -148,6 +149,8 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
             # before making any sender requests for old public history.
             if public_only and isinstance(raw_date, datetime) and raw_date < earliest_activity:
                 break
+            if public_only and (getattr(message, "fwd_from", None) or getattr(message, "via_bot_id", None)):
+                continue
             sender_id = getattr(message, "sender_id", None)
             try:
                 uid = int(sender_id)
@@ -162,6 +165,8 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
 
             try:
                 sender = await message.get_sender()
+            except FloodWaitError:
+                raise
             except Exception:
                 sender = None
             if sender is None:

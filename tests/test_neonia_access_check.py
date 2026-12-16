@@ -23,3 +23,35 @@ def test_restricted_vk_and_expiring_instagram_do_not_expose_tokens(monkeypatch):
     assert report["vk"]["wall.getComments"] == "1051" and post.call_count == 3
     assert report["instagram"] == {"identity":True,"radar":False,"expires":"soon"}
     assert report["models"]["catalog_http"] == 200 and "test-secret" not in str(report)
+
+
+def test_local_vk_uses_configured_sources_only_and_does_not_send():
+    from neonia_delegation_policy import POLICY_MARKER
+    profile = {"approved_marketing_core":POLICY_MARKER, "marketing_passport_version":85,
+               "marketing_project_id":"test"}
+    with patch("vk_scout_worker._load_target_profiles",return_value={daily.PILOT_OWNER:profile}), \
+         patch.object(daily.telegram,"_sb_get",return_value=[{"member_code":"demo","first_name":"Тест"}]), \
+         patch("vk_scout.scan_vk_delegation_sources",return_value={"sources_checked":2}) as scan, \
+         patch("vk_scout.score_vk_candidates",return_value={}) as score, \
+         patch("vk_quality_daily.ensure_quality_vk_assignments",return_value={}), \
+         patch("vk_scout.load_today_vk_assignments",return_value=[]):
+        assert daily._run_vk()["status"] == "shortfall"
+        assert scan.call_args.kwargs["configured_only"]
+        assert score.call_args.kwargs["local_delegation"]
+        assert score.call_args.kwargs["ask_openai_fn"] is None
+
+
+def test_additional_groups_require_public_attributable_evidence_and_exclude_history():
+    import asyncio
+    import neonia_selected_source as selected
+    groups = [{"chat_id":1,"public_username":"first"},{"chat_id":2,"public_username":"other","title":"Other"}]
+    authors = [{"telegram_id":i, "name":"Name", "username":f"name{i}", "source_chat_id":2,
+                "professional_messages":[{"text":text,"timestamp":1700000000,"url":f"https://t.me/other/{i}"}]}
+               for i,text in [(11,"Лидер команды сетевого бизнеса"),(12,"Спасибо"),(13,"Лидер команды сетевого бизнеса")]]
+    with patch.object(selected.storage,"_discover_public_business_groups",return_value=groups), \
+         patch.object(selected.storage,"_telegram_api_credentials",return_value=(1,"test")), \
+         patch("neonia_chat_daily_worker._read_active_group_authors",return_value=(authors,3)) as read:
+        cards, stats = asyncio.run(selected._additional_public_cards("test",1,{"summary":"Сетевой бизнес"},{11},set(),5))
+    assert read.await_count == 1 and read.call_args.kwargs["public_only"]
+    assert stats["additional_found"] == 1 and cards[0]["telegram_id"] == 13
+    assert cards[0]["business_evidence"] == ["https://t.me/other/13"]
