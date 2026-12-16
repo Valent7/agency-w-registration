@@ -121,6 +121,8 @@ class DeleteCandidateTests(unittest.TestCase):
             "_normalize_int_ids":lambda seq:[int(x) for x in seq],
             "_update_task":lambda owner,task_id,change:saved.append(change),
         }
+        ns["_db_available"] = lambda: False
+        load_nested_function("stagirite_center.py", "_candidate_task_rows", ns)
         remove=load_nested_function(
             "stagirite_center.py","remove_candidate_from_daily_neonia",ns)
         result=remove(7,11,"t1")
