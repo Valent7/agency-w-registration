@@ -1,0 +1,119 @@
+"""Public Telegram metadata only. Candidate reads have independent daily limits."""
+import asyncio
+import re
+from datetime import datetime, timedelta, timezone
+from uuid import NAMESPACE_URL, uuid5
+
+from telethon import TelegramClient
+from telethon.errors import FloodWaitError
+from telethon.sessions import StringSession
+from telethon.tl.functions.contacts import SearchRequest
+from neonia_delegation_policy import PILOT_OWNER
+import telegram_scout_worker as db
+
+TABLE = "agency_stagirite_tasks"
+KIND = "neonia_public_catalog"
+KEY = str(uuid5(NAMESPACE_URL, f"{KIND}:{PILOT_OWNER}"))
+FILTER = {"id": f"eq.{KEY}", "owner_telegram_id": f"eq.{PILOT_OWNER}", "task_kind": f"eq.{KIND}"}
+TOPICS = (
+    ("МЛМ", "сетевой маркетинг|млм чат|сетевой бизнес|сетевики|млм бизнес|чат сетевиков"),
+    ("Лидеры команд", "лидеры млм|лидеры сетевого|команда млм|сетевой лидер|лидеры бизнеса|команда сетевиков"),
+    ("Обучение партнёров", "рекрутинг млм|обучение партнеров|рекрутинг|обучение сетевиков|партнеры по бизнесу|наставничество в бизнесе"),
+    ("Здоровье и красота", "чат косметологов|бьюти чат|индустрия красоты|чат нутрициологов|мастера красоты|салоны красоты"),
+    ("Бизнес-клубы", "чат предпринимателей|бизнес клуб|бизнес знакомства|нетворкинг|бизнес чат|предприниматели"),
+    ("Психологи и наставники", "чат психологов|коучи чат|психологи чат|коучинг|наставники|сообщество психологов"),
+    ("Эксперты", "онлайн школы|эксперты чат|продюсеры экспертов|онлайн образование|чат экспертов|онлайн бизнес"),
+    ("Европа", "бизнес германия|предприниматели европы|бизнес испания|бизнес берлин|бизнес польша|бизнес франция|бизнес португалия|бизнес италия|бизнес австрия|бизнес чехия|бизнес нидерланды|бизнес европа"),
+)
+QUERIES = [(label, words.split('|')[i]) for i in range(12)
+           for label, words in TOPICS if i < len(words.split('|'))]
+THEME = re.compile(r"сетеви|сетевой|сетевого|млм|\bmlm\b|предприним|бизнес|нетворкинг|рекрутинг|косметолог|бьюти|красот|нутрициолог|психолог|коуч|наставник|эксперт|онлайн.школ|онлайн.образован|партн[её]рств", re.I)
+SKIP = re.compile(r"крипт|казино|ставки|спам|взаимоп|накрутк|эротик|18\+|объявлен|барахол|ваканс|резюме|куплю|продам|заработок|бесплатная реклама|арбитраж|пирамида|форекс", re.I)
+
+
+def entry(entity, topic, now):
+    title = str(getattr(entity, "title", "") or "").strip()[:150]
+    username = str(getattr(entity, "username", "") or "")
+    if (not getattr(entity, "megagroup", False) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username)
+            or any(getattr(entity, k, False) for k in ("scam","fake","restricted","gigagroup"))
+            or not THEME.search(title) or SKIP.search(title)):
+        return None
+    return dict(chat_id=int(entity.id), title=title, public_username=username,
+                topic=topic, verified=now.isoformat())
+
+
+def load():
+    rows = db._sb_get(TABLE, {**FILTER, "select":"result,updated_at","limit":1})
+    return rows[0] if rows else {}
+
+
+async def discover(session, state, now):
+    client = TelegramClient(StringSession(session), *db._telegram_api_credentials(), flood_sleep_threshold=0)
+    await client.connect()
+    try:
+        user = await client.get_me()
+        if not user or user.id != PILOT_OWNER:
+            raise RuntimeError("session")
+        groups = state.setdefault("groups", {})
+        for _ in range(3):
+            idx = state.get("cursor", 0)
+            topic, query = QUERIES[idx % len(QUERIES)]
+            response = await client(SearchRequest(q=query, limit=45))
+            for entity in response.chats:
+                item = entry(entity, topic, now)
+                if item:
+                    groups[str(item["chat_id"])] = item
+            state["cursor"] = idx+1
+            await asyncio.sleep(1)
+    finally:
+        await client.disconnect()
+
+
+def refresh():
+    from neonia_pilot_daily import _find_telegram_wait, _save_telegram_wait, morning_access
+    from telegram_stories_ui import _load_session
+    from neonia_daily_source import selected_chat_details
+    now = datetime.now(timezone.utc)
+    if getattr(refresh, "due", now) > now:
+        return
+    refresh.due = now + timedelta(minutes=1)
+    row = load()
+    state = row.get("result") or {}
+    if state.get("next") and datetime.fromisoformat(state["next"]) > now:
+        refresh.due = datetime.fromisoformat(state["next"])
+        return
+    if not morning_access(PILOT_OWNER):
+        return
+    _find_telegram_wait(PILOT_OWNER, now)
+    selected = selected_chat_details(db._workspace_state(PILOT_OWNER)[0])
+    if not selected or not selected.get("username"):
+        return
+    state["next"] = (now + timedelta(minutes=2)).isoformat()
+    payload = {"result":state, "updated_at":now.isoformat()}
+    if row:
+        claimed = db._sb_patch(TABLE, {**FILTER,"updated_at":"eq."+row["updated_at"]},payload)
+    else:
+        claimed = db._sb_post(TABLE, dict(payload, id=KEY, owner_telegram_id=PILOT_OWNER,
+            assignment="Открытые группы Telegram",status="В работе",task_kind=KIND),
+            prefer="resolution=ignore-duplicates,return=representation")
+    if not claimed:
+        return
+    state.pop("error", None)
+    delay = 60
+    try:
+        asyncio.run(asyncio.wait_for(discover(_load_session(PILOT_OWNER),state,now),35))
+        if state["cursor"] % len(QUERIES) == 0:
+            delay = 86400
+        elif len(state["groups"]) >= 120 and state["cursor"] >= 9:
+            delay = 21600
+    except FloodWaitError as exc:
+        delay = max(900,exc.seconds+60)
+        state["error"] = "FloodWait"
+        _save_telegram_wait(PILOT_OWNER,exc.seconds)
+    except Exception as exc:
+        delay = 1800
+        state["error"] = type(exc).__name__
+    state["next"] = (now + timedelta(seconds=delay)).isoformat()
+    if not db._sb_patch(TABLE,{**FILTER,"updated_at":"eq."+claimed[0]["updated_at"]},
+                        {"result":state,"updated_at":datetime.now(timezone.utc).isoformat()}):
+        raise RuntimeError("catalog conflict")
