@@ -324,6 +324,31 @@ class StoryPreparationUnavailable(RuntimeError):
     """The owner can see why preparation was blocked before a paid call."""
 
 
+def _provider_reason(exc):
+    response = exc.response
+    status = response.status_code if response is not None else None
+    try:
+        error = response.json()["error"]
+        codes = (error.get("code"), error.get("type"))
+    except (ValueError, KeyError, AttributeError, TypeError):
+        codes = ()
+    reasons = {
+        "project_spend_limit_exceeded": "Исчерпан лимит расходов проекта Неоны. Повтор остановлен до восстановления бюджета.",
+        "insufficient_quota": "Недоступна квота API. Проверьте баланс и лимит организации OpenAI.",
+        "billing_hard_limit_reached": "Достигнут предел расходов OpenAI.",
+        "rate_limit_exceeded": "Временное ограничение частоты OpenAI. Повторите поиск позже.",
+        "model_not_found": "Модель недоступна для проекта Неоны.",
+        "invalid_api_key": "OpenAI отклонил ключ Неоны.",
+    }
+    code = next((c for c in codes if isinstance(c,str) and c in reasons), "unknown")
+    print(f"[TelegramStories] HTTP={status} code={code}", flush=True)
+    return reasons.get(code) or {
+        401: "OpenAI отклонил выделенный текстовый ключ Неоны.",
+        403: "Проект Неоны не имеет доступа к модели OpenAI.",
+        429: "OpenAI вернул HTTP 429 без распознанной причины. Автоповтор остановлен.",
+    }.get(status, f"OpenAI отклонил подготовку комментария. Код HTTP {status or 'неизвестен'}.")
+
+
 def prepare_selected_replies(owner_id, *, report_block=False, items=None):
     """Call from the approved execution path, never on a page rerun."""
     from telegram_stories_ui import _api_credentials, _load_session
@@ -375,6 +400,8 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
                 evidence = asyncio.run(asyncio.wait_for(
                     _public_content(_load_session(owner_id), _api_credentials(), item, audio_key, usage), timeout=55,
                 ))
+            except requests.HTTPError as exc:
+                raise StoryPreparationUnavailable(_provider_reason(exc)) from exc
             except FloodWaitError as exc:
                 _save_telegram_wait(owner_id, exc.seconds)
                 raise
@@ -384,13 +411,7 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
                 try:
                     draft = _generate(evidence, text_key, usage)
                 except requests.HTTPError as exc:
-                    code = exc.response.status_code if exc.response is not None else None
-                    reason = {
-                        401: "OpenAI отклонил выделенный текстовый ключ Неоны.",
-                        403: "Проект Неоны не имеет доступа к модели OpenAI.",
-                        429: "OpenAI ограничил запросы проекта Неоны. Проверьте квоту и частоту запросов.",
-                    }.get(code, f"OpenAI отклонил подготовку комментария. Код HTTP {code or 'неизвестен'}.")
-                    raise StoryPreparationUnavailable(reason) from exc
+                    raise StoryPreparationUnavailable(_provider_reason(exc)) from exc
                 except (TimeoutError, requests.Timeout) as exc:
                     raise StoryPreparationUnavailable("OpenAI не ответил вовремя. Резерв операции сохранён.") from exc
                 if evidence["partial_audio"]:
