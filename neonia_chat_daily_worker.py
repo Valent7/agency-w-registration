@@ -110,6 +110,8 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
     history.
     """
     client = TelegramClient(StringSession(session_string), api_id, api_hash)
+    if public_only:
+        client.flood_sleep_threshold = 0
     await client.connect()
     try:
         if not await client.is_user_authorized():
@@ -120,7 +122,7 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
         if public_only and public_username:
             entity = await client.get_entity(public_username)
             if int(getattr(entity, "id", 0)) != target or not getattr(entity, "megagroup", False):
-                return [], 0
+                raise ValueError("Public group identity changed")
         else:
             async for dialog in client.iter_dialogs(limit=500):
                 if not bool(getattr(dialog, "is_group", False)):
