@@ -381,7 +381,25 @@ def revise_draft(original, instruction, revise):
     return result
 
 
-def render_editor(owner_id, contact_id, draft, save, revise, validate, transport, on_sent):
+def first_business_text(owner_id, card, ask):
+    """One explicit preparation. Preserve reviewed edits across partial batch failures."""
+    from neona_opening import compose
+    from business_tg import instructions, validate_card
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner_id) != PILOT_OWNER:
+        raise PermissionError("Не подтверждён кабинет Telegram.")
+    validate_card(card, instructions())
+    cid = int(card["telegram_id"])
+    row = _get(_record(owner_id, "neona_first_message_editor", cid))
+    if not row:
+        value = compose(card, owner_id, ask, read_wishes(owner_id))
+        row = load_editor(owner_id, cid, {"message": value})
+    if row["state"] != "ready":
+        raise RuntimeError("Первое сообщение уже отправлено или ожидает проверки.")
+    return storage._decrypt_json(row["encrypted"])["text"]
+
+
+def render_editor(owner_id, contact_id, draft, save, revise, validate, transport, on_sent, *, business=False):
     row = load_editor(owner_id, contact_id, draft)
     key = f"neona_chat_first_v2_{owner_id}_{contact_id}_{row['revision']}"
     if st.session_state.pop(key + "_notice", False):
@@ -395,6 +413,9 @@ def render_editor(owner_id, contact_id, draft, save, revise, validate, transport
             st.warning("Отправка ожидает сверки с Telegram. Повтор заблокирован.")
         return
 
+    if business:
+        st.caption("«Написать заново» меняет идею. «Изменить сообщение» применяет вашу правку. "
+                   "Оба действия сохраняют только черновик.")
     with st.form(key, enter_to_submit=False):
         text = st.text_area("Первое сообщение Неоны", value=original, height=160, max_chars=3500)
         instruction = st.text_area(
@@ -403,18 +424,21 @@ def render_editor(owner_id, contact_id, draft, save, revise, validate, transport
         )
         audio = st.audio_input("Голосовое указание")
         edit = st.form_submit_button("Изменить сообщение")
+        rewrite = business and st.form_submit_button("Написать заново")
         submit = st.form_submit_button("Отправить сообщение", type="primary")
 
-    if edit:
+    if edit or rewrite:
         try:
             if not text.strip():
                 raise RuntimeError("Исходное сообщение пусто.")
             spoken = voice_text(owner_id, contact_id, audio, transcribe_instruction, action="revise_audio",
                                 prefix=f"{row['revision']}:{text}".encode()) if audio else ""
             request = "\n".join(filter(None, (instruction.strip(), spoken)))
+            if rewrite:
+                request = "Напиши заново с другой идеей и другим вопросом. " + request
             if request:
                 token = _digest(f"{row['revision']}:{text}\n{request}")
-                claim(owner_id, contact_id, "revise", token)
+                claim(owner_id, contact_id, "revise_business_v2" if business else "revise", token)
                 text = revise_draft(text, request, revise)
             if text.strip() == original.strip():
                 st.info("Текст не изменился. Введите правку или отредактируйте сообщение.")

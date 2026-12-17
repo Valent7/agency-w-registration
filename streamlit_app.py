@@ -6709,10 +6709,10 @@ def generate_neona_first_message(
     """Создаёт одно первое сообщение выбранному контакту."""
     if contact.get("commercial_version") and contact.get("source_type") == "telegram_chat":
         from neonia_delegation_policy import PILOT_OWNER
-        from business_tg import draft
+        from neona_first_message_editor import first_business_text
         if str(owner_id) != str(PILOT_OWNER):
             raise PermissionError("Не подтверждён владелец карточки")
-        return draft(contact)
+        return first_business_text(int(owner_id), contact, ask_neona_draft)
 
     is_known_contact = (
         contact.get("source")
@@ -11214,6 +11214,9 @@ if telegram_login_valid or remembered_data:
                                 )
                                 st.rerun()
 
+                            if is_agency_owner(int(telegram_id)):
+                                st.caption("Неона подготовит новые тексты по публикациям в пределах бюджета. "
+                                           "Существующие черновики сохранятся. Отправка только вручную.")
                             if st.button(
                                 "✅ Выбрать и подготовить сообщения",
                                 type="primary",
@@ -13073,6 +13076,11 @@ if telegram_login_valid or remembered_data:
                                         selected_contact_id
                                     )
 
+                            business_ids = {int(c["telegram_id"]) for c in selected_contacts
+                                            if c.get("commercial_version") and c.get("source_type") == "telegram_chat"}
+                            if business_ids.intersection(editable_draft_ids):
+                                st.caption("Чтобы заменить готовый текст Telegram, нажмите «Написать заново» в карточке человека.")
+                            editable_draft_ids = [cid for cid in editable_draft_ids if cid not in business_ids]
                             if editable_draft_ids:
                                 bulk_columns = st.columns(2)
                                 regenerate_all = bulk_columns[0].button(
@@ -13101,7 +13109,7 @@ if telegram_login_valid or remembered_data:
                                                 generate_neona_first_messages(
                                                     first_name,
                                                     passport["analysis"],
-                                                    selected_contacts,
+                                                    [c for c in selected_contacts if int(c["telegram_id"]) in editable_draft_ids],
                                                     owner_id=telegram_id,
                                                 )
                                             )
@@ -13354,7 +13362,16 @@ if telegram_login_valid or remembered_data:
                                                 raise RuntimeError("Хранилище не подтвердило запись.")
                                             return updated["revision"]
 
+                                        from neonia_delegation_policy import PILOT_OWNER
+                                        business_edit = (int(telegram_id) == PILOT_OWNER and bool(contact.get("commercial_version")))
+
                                         def revise_first(original, instruction):
+                                            if business_edit:
+                                                from neona_first_message_editor import read_wishes
+                                                from neona_opening import compose
+                                                return compose(contact, telegram_id, ask_neona_draft,
+                                                               read_wishes(int(telegram_id)), original=original,
+                                                               previous=original, instruction=instruction)
                                             text = ask_neona_draft(
                                                 "Исполни только явно указанную правку владельца. Сохрани остальные "
                                                 "факты, смысл и представление Неоны, не придумывай заинтересованность. "
@@ -13408,7 +13425,8 @@ if telegram_login_valid or remembered_data:
 
                                         try:
                                             render_editor(int(telegram_id), contact_id, draft, save_first,
-                                                          revise_first, validate_first, send_first, on_sent_first)
+                                                          revise_first, validate_first, send_first, on_sent_first,
+                                                          business=business_edit)
                                         except (requests.RequestException, RuntimeError, ValueError):
                                             st.error("Не удалось подтвердить состояние редактора. Отправка недоступна.")
                                         if draft.get("sent") and draft.get("telegram_message_id"):
