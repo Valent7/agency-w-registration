@@ -48,3 +48,13 @@ def test_catalog_fallback_repeat_freshness_and_results():
     assert [c['telegram_id'] for c in cards]==[30,50,60,70,80]
     assert stats['additional_errors']==1 and len(stats['group_results'])==8
     assert sum(d['found'] for d in stats['group_results'])==5
+
+
+def test_prune_preserves_archive_and_removes_duplicate_handles():
+    now=datetime.now(timezone.utc)
+    public=dict(chat_id=1,title='Бизнес клуб',public_username='clubone',verified=now.isoformat())
+    state={'groups':{'1':public,'2':dict(public,chat_id=2,public_username='ClubOne'),
+                     '3':dict(public,chat_id=3,title='Взаим пиар и бизнес',public_username='clubthree')}}
+    catalog.prune(state,now)
+    assert set(state['groups'])=={'1'}
+    assert set(state['archived'])=={'2','3'}
