@@ -43,3 +43,10 @@ def test_vacancy_and_specialist():
     assert not check("Ищу в команду менеджера")
     card=check("Я практик, работаю с мышлением и личной стратегией")
     assert card["intent"]=="service" and "мышлением" in card["neona_draft"]
+
+
+def test_no_provider_or_replayed_vacancy():
+    from neonia_intent import saved_rejection
+    assert saved_rejection(dict(observation="Ищем SMM-специалиста в команду проекта"))=="hiring"
+    assert saved_rejection(dict(observation="Помогаю специалистам автоматизировать приём заявок"))=="automation_provider"
+    assert not saved_rejection(dict(observation="Упомянула ChatGPT. Провожу консультации по питанию"))

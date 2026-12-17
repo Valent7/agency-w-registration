@@ -566,7 +566,7 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             counts = decisions - before_decisions
             detail["reason"] = (f"Нет собственного делового действия {counts['no_owned_action']}, "
                                 f"риск или поставщик {counts['risk_or_provider']}, "
-                                f"вакансии {counts['hiring']}, нет имени {counts['unusable_name']}, нет свежей ссылки {counts['missing_recent_link']}")
+                                f"автоматизация {counts['automation_provider']}, вакансии {counts['hiring']}, нет имени {counts['unusable_name']}, нет свежей ссылки {counts['missing_recent_link']}")
         if len(cards) >= limit:
             break
     return cards, {"decisions":dict(decisions),"additional_wait":wait,"group_results":results,"checked_group_ids":checked_ids,"bios":profiles,"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
@@ -595,9 +595,11 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     from neonia_passes import BERLIN
     from business_tg import instructions
     commercial = instructions() if owner_id == PILOT_OWNER else None
+    if commercial:
+        from neonia_intent import saved_rejection
     staged = [
         int(card["telegram_id"]) for card in state.get("candidates") or []
-        if (owner_id != PILOT_OWNER or (card.get("classifier")=="context-2" and card.get("commercial_version")==commercial["version"] and _recent_evidence(card, datetime.now(timezone.utc))))
+        if (owner_id != PILOT_OWNER or (card.get("classifier")=="context-2" and not saved_rejection(card) and card.get("commercial_version")==commercial["version"] and _recent_evidence(card, datetime.now(timezone.utc))))
         and card.get("business_evidence") and card.get("selected_source_search_saved") and (str(card.get("source_chat_id")) == chat_id or
             (card.get("additional_source") and card.get("selection_origin")==chat_id and
              card.get("selection_day")==datetime.now(BERLIN).date().isoformat()))
@@ -658,7 +660,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         left = record(checkpoint,stats,pool)
         more = left > 0 and len(cards) < desired_count
         import hashlib
-        stats.update(classifier="context-2",commercial_version=commercial["version"],kb=commercial["kb"],
+        stats.update(review="context-3",classifier="context-2",commercial_version=commercial["version"],kb=commercial["kb"],
                      portrait=hashlib.sha256(approved["summary"].encode()).hexdigest()[:12],
                      neona_drafts=sum(bool(c.get("neona_draft")) for c in cards),
                      routes=[c["intent"] for c in cards],

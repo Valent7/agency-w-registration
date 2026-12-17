@@ -15,6 +15,9 @@ def hiring(text):
 
 
 def reject(text):
+    if has(r"автоматизи(?:рую|руем)|внедрени\w* (?:ии|бот|crm)|автоматизаци\w* (?:при[её]ма|продаж|маркетинга|процессов)|"
+           r"(?:помогаю|предлагаю|оказываю|создаю|настраиваю|обучаю|внедряю|занимаюсь).{0,180}(?:автоматиз|нейросет|чат.?бот|ии.агент|ботов|разработк\w* сайт)",text):
+        return "automation_provider"
     if hiring(text):
         return "hiring"
     if (risk_signal(text) or has(r"разработчик\w* (?:по\b|программ|прилож|игр|бот|сайт|ии\b)|"
@@ -25,6 +28,11 @@ def reject(text):
             r"рассылк\w* по чат|оплат\w* за лайк|легкие деньги|без вложений|гаранти\w* результат",text)
             or any(len(re.findall(r"https?://",line)) > 3 for line in text.splitlines())):
         return "risk_or_provider"
+
+
+def saved_rejection(item):
+    return reject("\n".join([item.get("observation",""),
+            *(x.get("text","") for x in item.get("professional_messages",[]))]).lower())
 
 
 def clauses(text):
