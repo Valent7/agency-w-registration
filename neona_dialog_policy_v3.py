@@ -692,6 +692,18 @@ def _process_v3(
             text, message_dt, state
         )
 
+    if owner_id == PILOT_OWNER:
+        from datetime import timedelta
+        from neona_time_window import respond
+        window = respond(
+            context, stage, text, message_dt,
+            free=lambda start: legacy._slot_free_with_buffer(
+                config, owner_id, start, start + timedelta(minutes=core.DURATION_MINUTES)
+            ),
+        )
+        if window is not None:
+            return window
+
     waiting = stage == "awaiting_meeting_consent"
     if waiting:
         context["telegram_meeting_offered"] = True
