@@ -482,6 +482,8 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
         if authors:
             from neonia_delegation_policy import delegation_hint
         authors.sort(key=lambda a: not any(delegation_hint(m.get("text")) for m in a.get("professional_messages",[])))
+        fingerprints = Counter(_normalized(m["text"]) for a in authors
+                               for m in a.get("professional_messages",[])) if commercial else {}
         for author in authors:
             uid = int(author["telegram_id"])
             handle = _normalized(author.get("username"))
@@ -492,6 +494,9 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             from vk_scout import vk_excluded_profession
             if commercial:
                 from neonia_intent import analyze
+                if any(fingerprints[_normalized(m["text"])] > 3 for m in records):
+                    decisions["duplicate_spam"] += 1
+                    continue
                 card, decision = analyze(author,group,commercial)
                 decisions[decision] += 1
                 if not card:
@@ -561,7 +566,7 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             counts = decisions - before_decisions
             detail["reason"] = (f"Нет собственного делового действия {counts['no_owned_action']}, "
                                 f"риск или поставщик {counts['risk_or_provider']}, "
-                                f"нет имени {counts['unusable_name']}, нет свежей ссылки {counts['missing_recent_link']}")
+                                f"вакансии {counts['hiring']}, нет имени {counts['unusable_name']}, нет свежей ссылки {counts['missing_recent_link']}")
         if len(cards) >= limit:
             break
     return cards, {"decisions":dict(decisions),"additional_wait":wait,"group_results":results,"checked_group_ids":checked_ids,"bios":profiles,"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
@@ -592,7 +597,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     commercial = instructions() if owner_id == PILOT_OWNER else None
     staged = [
         int(card["telegram_id"]) for card in state.get("candidates") or []
-        if (owner_id != PILOT_OWNER or (card.get("commercial_version")==commercial["version"] and _recent_evidence(card, datetime.now(timezone.utc))))
+        if (owner_id != PILOT_OWNER or (card.get("classifier")=="context-2" and card.get("commercial_version")==commercial["version"] and _recent_evidence(card, datetime.now(timezone.utc))))
         and card.get("business_evidence") and card.get("selected_source_search_saved") and (str(card.get("source_chat_id")) == chat_id or
             (card.get("additional_source") and card.get("selection_origin")==chat_id and
              card.get("selection_day")==datetime.now(BERLIN).date().isoformat()))
@@ -625,16 +630,19 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         checkpoint = deepcopy(initial_progress.get(chat_id) or {})
         checkpoints = {chat_id:checkpoint}
         prior = set()
-        if (checkpoint.get("telegram_queue") or {}).get("day") != day:
+        if checkpoint.get("classifier") != "context-2" or (checkpoint.get("telegram_queue") or {}).get("day") != day:
             path = f"result->daily_candidate_feed->daily_batches->{day}"
             rows = storage._sb_get(TASK_TABLE,{"owner_telegram_id":f"eq.{owner_id}",
                 "task_kind":"eq.daily_candidates",path:"not.is.null",
                 "select":"logs:"+path+"->selected_search_log"})
             for row in rows:
                 for item in row.get("logs") or []:
-                    prior.update(int(i) for i in item.get("checked_group_ids") or [])
+                    if not item.get("commercial_version"):
+                        prior.update(int(i) for i in item.get("checked_group_ids") or [])
         # One bounded re-evaluation per policy revision, preserving contact exclusions.
-        if checkpoint.get("commercial_version") != commercial["version"]:
+        if checkpoint.get("classifier") != "context-2":
+            pool.sort(key=lambda g:int(g["chat_id"]) not in prior)
+            checkpoint["classifier"] = "context-2"
             checkpoint["commercial_version"] = commercial["version"]
             checkpoint["telegram_queue"] = {"day":day,"done":[],"latest":{},"failures":{}}
         remaining = pending(checkpoint,pool,day,prior)
@@ -650,7 +658,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         left = record(checkpoint,stats,pool)
         more = left > 0 and len(cards) < desired_count
         import hashlib
-        stats.update(commercial_version=commercial["version"],kb=commercial["kb"],
+        stats.update(classifier="context-2",commercial_version=commercial["version"],kb=commercial["kb"],
                      portrait=hashlib.sha256(approved["summary"].encode()).hexdigest()[:12],
                      neona_drafts=sum(bool(c.get("neona_draft")) for c in cards),
                      routes=[c["intent"] for c in cards],
