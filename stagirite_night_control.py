@@ -387,4 +387,9 @@ def worker_forever(poll_seconds=60):
                 director_recovery()
             except Exception as exc:
                 print(f"[NeoniaTopup] cycle_failure={type(exc).__name__}", flush=True)
+            try:
+                from neonia_group_catalog import refresh
+                refresh()
+            except Exception as exc:
+                print(f"[NeoniaCatalog] error={type(exc).__name__}",flush=True)
         time.sleep(poll_seconds)
