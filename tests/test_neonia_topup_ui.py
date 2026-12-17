@@ -59,3 +59,14 @@ def test_recover_only_missing_owner_cards_and_skip_sent():
          patch.object(top.db,"_blocked_ids",return_value={2}), patch.object(top.db,"_sent_ids",return_value={4}):
         top.recover_daily_cards(17,{"candidate_ids":[1,2,3,4,5]},cards,{3})
     assert cards == {1:{"name":"kept"},5:{"telegram_id":5}}
+
+
+def test_catalog_is_director_only_and_requests_coalesce():
+    from neonia_delegation_policy import PILOT_OWNER
+    from neona_telegram_contact_boundaries import excluded_telegram_contacts
+    assert 55 in excluded_telegram_contacts(PILOT_OWNER,lambda *a:[dict(contact_telegram_id=55,stage="contact_closed")])
+    with patch.object(top.db, "_sb_get",return_value=[{"result":{"next_msk":"pending"}}]) as get, patch.object(top,"save") as save:
+        top.render_catalog(None,11)
+        get.assert_not_called()
+        assert top.request_director_scan(PILOT_OWNER)["ok"]
+        save.assert_not_called()

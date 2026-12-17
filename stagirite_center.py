@@ -5555,6 +5555,10 @@ def ensure_weekly_candidates_for_neona(
             return {"ok": False, "message": "Для утреннего пилота требуется выбранное Telegram-сообщество."}
         return _ensure_weekly_candidates_for_neona(owner_id, prepare_candidates_fn, force_prepare)
 
+    if not morning:
+        from neonia_topup import request_director_scan
+        return request_director_scan(owner_id)
+
     try:
         with selected_search_lock(owner_id):
             return _ensure_weekly_candidates_for_neona(
