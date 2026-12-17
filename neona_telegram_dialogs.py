@@ -923,15 +923,25 @@ def reopen_last_incoming_for_retry(
     return last_id
 
 
-def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at, details):
+def telegram_state_config():
+    """State read/registration has no dependency on a generative model key."""
+    url, key = _value("SUPABASE_URL"), _value("SUPABASE_SECRET_KEY")
+    if not url or not key:
+        raise DialogError("Хранилище диалога недоступно.")
+    return SimpleNamespace(supabase_url=url.rstrip("/"), supabase_secret_key=key)
+
+
+def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at, details, *, new_only=False):
     """Advance the Telegram fence while retaining state and existing refusals."""
     message_id = int(message_id)
     if message_id <= 0 or not sent_at:
         raise DialogError("Telegram не подтвердил отправку сообщения.")
-    config = load_config()
+    config = telegram_state_config()
     url = f"{config.supabase_url}/rest/v1/agency_dialog_states"
     identity = {"owner_telegram_id": int(owner_id), "contact_telegram_id": int(contact_id)}
     state = _dialog_state(config, owner_id, contact_id)
+    if new_only and state is not None:
+        raise DialogError("Состояние диалога уже существует.")
     previous = dict((state or {}).get("context") or {})
     if int(previous.get("confirmed_outbound_id") or 0) >= message_id:
         return
