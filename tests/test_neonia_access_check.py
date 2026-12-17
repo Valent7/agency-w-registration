@@ -45,8 +45,9 @@ def test_additional_groups_require_public_attributable_evidence_and_exclude_hist
     import asyncio
     import neonia_selected_source as selected
     groups = [{"chat_id":1,"public_username":"first"},{"chat_id":2,"public_username":"other","title":"Other"}]
+    import time
     authors = [{"telegram_id":i, "name":"Name", "username":f"name{i}", "source_chat_id":2,
-                "professional_messages":[{"text":text,"timestamp":1700000000,"url":f"https://t.me/other/{i}"}]}
+                "professional_messages":[{"text":text,"timestamp":int(time.time()),"url":f"https://t.me/other/{i}"}]}
                for i,text in [(11,"Лидер команды сетевого бизнеса"),(12,"Спасибо"),(13,"Лидер команды сетевого бизнеса")]]
     with patch.object(selected.storage,"_discover_public_business_groups",return_value=groups), \
          patch.object(selected.storage,"_telegram_api_credentials",return_value=(1,"test")), \
@@ -112,3 +113,23 @@ def test_recovery_checks_durable_count_after_attempt(monkeypatch):
         top.director_recovery(now)
         top.director_recovery(now)
         assert run.call_count==claim.call_count==1
+
+
+def test_director_checks_age_author_and_link():
+    import neonia_selected_source as src
+    now = src.datetime.now(src.timezone.utc)
+    card = dict(telegram_id=9, publication_author=9, publication_timestamp=now.timestamp()-172800,
+                business_evidence=["https://t.me/example/21"])
+    assert src._recent_evidence(card, now)
+    for change in (dict(publication_author=8),dict(publication_timestamp=now.timestamp()-172801),
+                   dict(publication_timestamp=now.timestamp()+1),dict(business_evidence=["https://t.me/example"])):
+        assert not src._recent_evidence({**card,**change},now)
+
+
+def test_network_claim_not_quote_question_or_negation():
+    import neonia_selected_source as src
+    acts=src._approved_activities({"summary":"Сетевой бизнес"})
+    assert src._attributed_activity(acts,"Я строю сетевую команду.")
+    for text in ("Я работаю в сетевом бизнесе?", "«Я работаю в сетевом бизнесе»",
+                 "Я не работаю в сетевом бизнесе","Цитата. Я развиваю сетевой бизнес."):
+        assert not src._attributed_activity(acts,text)
