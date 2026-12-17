@@ -466,14 +466,16 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             if pool is None:
                 raise
             wait = max(1,exc.seconds)
+            detail["paused"] = True
             detail["reason"] = f"Пауза Telegram · {wait} с"
             break
         except (ValueError, asyncio.TimeoutError, RPCError) as exc:
+            detail["failed"] = True
             detail["reason"] = "Недоступно · " + type(exc).__name__
             failures += 1
             continue
         scanned += count
-        detail.update(posts=count,authors=len(authors))
+        detail.update(posts=count,authors=len(authors),latest=group.get("_latest",0))
         if authors:
             from neonia_delegation_policy import delegation_hint
         authors.sort(key=lambda a: not any(delegation_hint(m.get("text")) for m in a.get("professional_messages",[])))
@@ -560,12 +562,13 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     from neonia_delegation_policy import PILOT_OWNER
     if owner_id == PILOT_OWNER:
         excluded.update(storage._known_contact_ids(state))
+    from neonia_passes import BERLIN
     staged = [
         int(card["telegram_id"]) for card in state.get("candidates") or []
         if (owner_id != PILOT_OWNER or _recent_evidence(card, datetime.now(timezone.utc)))
         and card.get("business_evidence") and card.get("selected_source_search_saved") and (str(card.get("source_chat_id")) == chat_id or
             (card.get("additional_source") and card.get("selection_origin")==chat_id and
-             card.get("selection_day")==datetime.now(timezone.utc).date().isoformat()))
+             card.get("selection_day")==datetime.now(BERLIN).date().isoformat()))
         and int(card["telegram_id"]) not in excluded
     ][:min(desired_count, 5)]
     if staged:
@@ -575,73 +578,62 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
                 "message": reason, "search_diagnostic": {"stop": reason, "restored": len(staged), "can_continue": True}}
     approved = approved_neonia_project_portrait(owner_id)
     session = _load_session(owner_id)
+    from neonia_passes import pending, record
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(BERLIN).date().isoformat()
     pool = None
-    if owner_id == PILOT_OWNER and chat.get("username"):
+    if owner_id != PILOT_OWNER:
+        cards, checkpoints, report = find_candidates(
+            owner_id,state,approved,session,min(desired_count,5),excluded)
+    else:
         from neonia_group_catalog import load, rotate, update_scores
-        now = datetime.now(timezone.utc)
+        from neonia_pilot_daily import _save_telegram_wait
+        from copy import deepcopy
         _find_telegram_wait(owner_id, now)
-        if not (approved or {}).get("summary") or not _approved_activities(approved):
-            raise RuntimeError("Нет подтверждённых сегментов целевой аудитории.")
+        if not chat.get("username") or not (approved or {}).get("summary") or not _approved_activities(approved):
+            raise RuntimeError("Нужны открытый источник и утверждённые сегменты аудитории.")
+        snapshot = load()
         scores = (state.get("source_progress") or {}).get("group_scores", {})
-        pool = rotate((load().get("result") or {}).get("groups",{}),chat,scores,now)
-    if pool:
-        cards = []
-        checkpoints = {chat_id:dict(initial_progress.get(chat_id) or {})}
+        pool = rotate((snapshot.get("result") or {}).get("groups",{}),chat,scores,now)
+        checkpoint = deepcopy(initial_progress.get(chat_id) or {})
+        checkpoints = {chat_id:checkpoint}
+        prior = set()
+        if (checkpoint.get("telegram_queue") or {}).get("day") != day:
+            path = f"result->daily_candidate_feed->daily_batches->{day}"
+            rows = storage._sb_get(TASK_TABLE,{"owner_telegram_id":f"eq.{owner_id}",
+                "task_kind":"eq.daily_candidates",path:"not.is.null",
+                "select":"logs:"+path+"->selected_search_log"})
+            for row in rows:
+                for item in row.get("logs") or []:
+                    prior.update(int(i) for i in item.get("checked_group_ids") or [])
+        remaining = pending(checkpoint,pool,day,prior)
+        handles = {_normalized(c.get("username")) for c in state.get("candidates") or []}
+        cards, stats = [], {}
+        if remaining:
+            cards,stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
+                session,0,approved,excluded | {owner_id},handles,min(5,desired_count),
+                followup=True,pool=remaining),95))
+        wait = stats.get("additional_wait",0)
+        if wait:
+            _save_telegram_wait(owner_id,wait)
+        left = record(checkpoint,stats,pool)
+        more = left > 0 and len(cards) < desired_count
+        stats.update(qualified=len(cards),suggested=len(cards),can_continue=more,
+                     remaining_groups=left,catalog_version=snapshot.get("updated_at"),
+                     additional_source_ids=list({c["source_chat_id"] for c in cards}))
+        summary = (f"Проверено групп за проход — {stats.get('additional_groups',0)}, "
+                   f"публикаций — {stats.get('additional_posts',0)}, авторов — {stats.get('additional_authors',0)}, "
+                   f"отобрано — {len(cards)}.")
+        if wait:
+            summary += f" Пауза Telegram на {wait} с. Поиск возобновится автоматически."
+        elif more:
+            summary += f" Осталось групп — {left}. Добор продолжится автоматически."
+        elif len(cards) < desired_count:
+            summary += " Доступные источники исчерпаны. Ожидаем новые группы или ручной поиск свежих публикаций."
         report = {"ok":True,"source_mode":"chats","source_chat_id":int(chat_id),
                   "source_signature":source_signature("chats",int(chat_id)),
-                  "candidate_ids":[],"message":f"Каталог Telegram · {len(pool)} групп.",
-                  "search_diagnostic":{"can_continue":False}}
-    else:
-        cards, checkpoints, report = find_candidates(
-            owner_id, state, approved, session, min(desired_count, 5), excluded,
-        )
-    checkpoint = checkpoints[chat_id]
-    day = datetime.now(timezone.utc).date().isoformat()
-    need = min(desired_count, 5) - len(cards)
-    followup = checkpoint.get("business_groups_day") == day
-    slot_key = "telegram_followup_day" if followup else "business_groups_day"
-    if (owner_id == PILOT_OWNER and need > 0 and (pool or (checkpoint.get("older_exhausted")
-            and checkpoint.get("members_exhausted"))) and checkpoint.get(slot_key) != day):
-        handles = {_normalized(c.get("username")) for c in [*(state.get("candidates") or []), *cards]}
-        try:
-            extra, stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
-                session, 0 if pool else chat_id, approved, excluded | {owner_id} | {c["telegram_id"] for c in cards},
-                handles, need, followup=followup, pool=pool,
-                previous=checkpoint.get("first_groups", []) if followup else ()), 95))
-        except FloodWaitError as exc:
-            from neonia_pilot_daily import _save_telegram_wait
-            _save_telegram_wait(owner_id, exc.seconds)
-            extra, stats = [], {"additional_wait":exc.seconds}
-        except Exception as exc:
-            extra, stats = [], {"additional_error":type(exc).__name__}
-        if pool and stats.get("additional_wait") and "group_results" in stats:
-            from neonia_pilot_daily import _save_telegram_wait
-            _save_telegram_wait(owner_id,stats["additional_wait"])
-        # Permit one more attempt on a transient failure, never bypass provider waits.
-        retry = stats.get("additional_error") in ("TimeoutError", "ConnectionError") or stats.get("additional_errors")
-        if not pool and retry and checkpoint.get("business_retry_day") != day:
-            checkpoint["business_retry_day"] = day
-        else:
-            checkpoint[slot_key] = day
-        if not followup:
-            checkpoint["first_groups"] = stats.get("checked_group_ids", [])
-        cards.extend(extra)
-        report["candidate_ids"] = [c["telegram_id"] for c in cards]
-        report["search_diagnostic"].update(stats)
-        report["search_diagnostic"].update(suggested=len(cards), qualified=len(cards))
-        report["search_diagnostic"]["additional_source_ids"] = list({c["source_chat_id"] for c in extra})
-        report["message"] += (f" Дополнительные открытые группы: {stats.get('additional_groups', 0)}, "
-                              f"сообщений просмотрено {stats.get('additional_posts',0)}, авторов {stats.get('additional_authors',0)}, найдено {len(extra)}.")
-        if stats.get("additional_wait"):
-            report["message"] += f" Пауза Telegram · {stats['additional_wait']} с."
-        elif stats.get("additional_error") or stats.get("additional_errors"):
-            report["message"] += f" Недоступные группы или ошибка поиска · {stats.get('additional_error') or stats['additional_errors']}."
-    if report["search_diagnostic"].get("additional_groups") is not None:
-        checkpoint["business_group_result"] = report["message"]
-    elif (owner_id == PILOT_OWNER and followup and checkpoint.get("telegram_followup_day") == day
-          and need > 0 and not any(k.startswith("additional_") for k in report["search_diagnostic"])):
-        report["search_diagnostic"]["daily_group_passes_used"] = True
-        report["message"] += " Оба прохода по дополнительным группам сегодня завершены. В этом запуске группы не проверялись. Следующий плановый поиск в 04:00 МСК."
+                  "candidate_ids":[c["telegram_id"] for c in cards],"message":summary,
+                  "search_diagnostic":stats}
     cards = [{**c, "selected_source_search_saved":True, "selection_origin":chat_id, "selection_day":day} for c in cards]
     for _ in range(3):
         live, version = storage._workspace_state(owner_id)

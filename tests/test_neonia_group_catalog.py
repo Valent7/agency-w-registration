@@ -58,3 +58,30 @@ def test_prune_preserves_archive_and_removes_duplicate_handles():
     catalog.prune(state,now)
     assert set(state['groups'])=={'1'}
     assert set(state['archived'])=={'2','3'}
+
+
+def test_continuous_passes_stop_resume_and_explicit_extension():
+    from neonia_passes import request,pending,record,target
+    point={}
+    day="2026-12-17"
+    groups=[dict(chat_id=i) for i in range(1,27)]
+    for start in [2,10,18,26]:
+        batch=pending(point,groups,day,[1])[:8]
+        assert batch[0]["chat_id"]==start
+        record(point,{"group_results":[dict(g,latest=42) for g in batch]},groups)
+    assert not pending(point,groups,day)
+    token=request.set("extra")
+    try:
+        extra=pending(point,groups,day)
+        assert len(extra)==25 and all(g["min_post"]==42 for g in extra)
+        state={}
+        assert target(state,5)==10 and target(state,10)==10
+        assert target({},3)==5
+        record(point,{"group_results":[dict(chat_id=2,paused=True)]},groups)
+        assert pending(point,groups,day)[0]["chat_id"]==2
+        for _ in range(2):
+            record(point,{"group_results":[dict(chat_id=2,failed=True)]},groups)
+        assert pending(point,groups,day)[0]["chat_id"]==3
+    finally:
+        request.reset(token)
+    assert len(pending(point,groups,"2026-12-18"))==26

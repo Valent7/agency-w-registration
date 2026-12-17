@@ -411,6 +411,15 @@ def _director_morning_results(*, owner_id=PILOT_OWNER):
     from stagirite_center import ensure_weekly_candidates_for_neona
 
     try:
+        if owner_id == PILOT_OWNER:
+            for _ in range(3):
+                partners = ensure_weekly_candidates_for_neona(owner_id,force_prepare=True,morning=True)
+                info = partners.pop("queue",{}) or {}
+                if (not partners.get("ok") or partners.get("complete")
+                        or not info.get("can_continue") or info.get("additional_wait")):
+                    break
+            return {"status":"completed" if partners.get("complete") else "partial",
+                    "partners":partners}
         from neonia_selected_source import selected_chat_details
 
         def progress():
@@ -423,14 +432,12 @@ def _director_morning_results(*, owner_id=PILOT_OWNER):
             return key, positions.get(key)
 
         partners = {}
-        for _ in range(12 if owner_id == PILOT_OWNER else 3):
+        for _ in range(3):
             before = progress()
             partners = ensure_weekly_candidates_for_neona(owner_id, force_prepare=True, morning=True)
             after = progress()
             if (not partners.get("ok") or partners.get("complete") or after[0] != before[0]
-                    or (after == before and not partners.get("candidate_ids"))
-                    or (owner_id == PILOT_OWNER and after[0] != "contacts"
-                        and (after[1] or {}).get("telegram_followup_day") == datetime.now(timezone.utc).date().isoformat())):
+                    or (after == before and not partners.get("candidate_ids"))):
                 break
         else:
             partners["message"] += " Достигнут предел порций за утренний запуск."

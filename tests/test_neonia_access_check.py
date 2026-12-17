@@ -104,14 +104,15 @@ def test_recovery_checks_durable_count_after_attempt(monkeypatch):
     from datetime import datetime, timezone
     import neonia_topup as top
     now=datetime(2026,12,17,6,tzinfo=timezone.utc)
-    monkeypatch.setattr(top.director_recovery,"checked",None,raising=False)
-    batch={"result":{"daily_candidate_feed":{"daily_batches":{"2026-12-17":{"candidate_ids":[1]}}}}}
-    with patch.object(daily,"morning_access",return_value=True), patch.object(top.db,"_sb_get",side_effect=[[],[batch]]), \
+    batch={"batch":{"candidate_ids":[1]}}
+    complete={"batch":{"candidate_ids":[1,2,3,4,5]}}
+    with patch.object(daily,"morning_access",return_value=True), patch.object(top,"paused",return_value=False), \
+         patch.object(top.db,"_sb_get",side_effect=[[],[batch],[complete]]), \
          patch.object(top.db,"_workspace_state",return_value=({"candidates":[{"telegram_id":1,"business_evidence":["link"]}]},"v")), \
          patch.object(daily,"_director_morning_results",return_value={}) as run, \
          patch.object(daily,"_channel",side_effect=lambda name,func,*args,**kw:func()) as claim:
-        top.director_recovery(now)
-        top.director_recovery(now)
+        top.director_recovery(now.replace(hour=21))
+        top.director_recovery(now.replace(hour=22))
         assert run.call_count==claim.call_count==1
 
 
