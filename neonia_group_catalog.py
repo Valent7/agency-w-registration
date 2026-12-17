@@ -27,8 +27,16 @@ TOPICS = (
 )
 QUERIES = [(label, words.split('|')[i]) for i in range(12)
            for label, words in TOPICS if i < len(words.split('|'))]
+QUERIES.extend([
+    ("Бизнес-клубы", "предприниматели Москва"), ("Эксперты", "продвижение экспертов"),
+    ("Европа", "бизнес Лондон"), ("Здоровье и красота", "мастера бьюти"),
+    ("Лидеры команд", "лидеры сетевого бизнеса"), ("МЛМ","сетевой чат"),
+    ("Обучение партнёров","рекрутинг чат"), ("Психологи и наставники","сообщество коучей"),
+    ("Европа","предприниматели Германии"), ("Эксперты","маркетинг экспертов"),
+    ("Европа","бизнес Кипр"), ("Бизнес-клубы","бизнес нетворкинг"),
+])
 THEME = re.compile(r"сетеви|сетевой|сетевого|млм|\bmlm\b|предприним|бизнес|нетворкинг|рекрутинг|косметолог|бьюти|красот|нутрициолог|психолог|коуч|наставник|эксперт|онлайн.школ|онлайн.образован|партн[её]рств", re.I)
-SKIP = re.compile(r"крипт|казино|ставки|спам|взаимоп|накрутк|эротик|18\+|объявлен|барахол|ваканс|резюме|куплю|продам|заработок|бесплатная реклама|арбитраж|пирамида|форекс", re.I)
+SKIP = re.compile(r"крипт|казино|ставки|спам|взаим[о ]*пиар|чат пиара|накрутк|эротик|18\+|объявлен|барахол|ваканс|резюме|куплю|продам|заработок|бесплатная реклама|арбитраж|пирамида|форекс", re.I)
 
 
 def entry(entity, topic, now):
@@ -79,10 +87,17 @@ def refresh():
     refresh.due = now + timedelta(minutes=1)
     row = load()
     state = row.get("result") or {}
-    if state.get("next") and datetime.fromisoformat(state["next"]) > now:
-        refresh.due = datetime.fromisoformat(state["next"])
-        return
     if not morning_access(PILOT_OWNER):
+        return
+    if state.get("next") and datetime.fromisoformat(state["next"]) > now:
+        due = datetime.fromisoformat(state["next"])
+        refresh.due = due
+        if due > now + timedelta(minutes=2):
+            size = len(state.get("groups",{}))
+            prune(state,now)
+            if len(state.get("groups",{})) < size:
+                db._sb_patch(TABLE,{**FILTER,"updated_at":"eq."+row["updated_at"]},
+                             {"result":state,"updated_at":now.isoformat()})
         return
     _find_telegram_wait(PILOT_OWNER, now)
     selected = selected_chat_details(db._workspace_state(PILOT_OWNER)[0])
@@ -160,7 +175,7 @@ def update_scores(scores, stats, day):
 def thematic(title):
     if not THEME.search(title) or SKIP.search(title):
         return False
-    if re.search(r"диванн|путевые заметки|экзокад|психиатрия|мемы|анекдот|игровой|флуд|влв |фандом|фанфик|футбол|чат знакомств для|взаимные подписки",title,re.I):
+    if re.search(r"бьюти кошечка|бьютилэнд|психологическая помощь|астрология|диванн|путевые заметки|экзокад|психиатрия|мемы|анекдот|игровой|флуд|влв |фандом|фанфик|футбол|чат знакомств для|взаимные подписки",title,re.I):
         return False
     if re.search("эксперт",title,re.I) and not re.search(
             "коуч|бизнес|предприним|школ|обучен|онлайн|продюс|продаж|маркетинг|наставник|психолог|нетворкинг|консультац|продвижен",title,re.I):
