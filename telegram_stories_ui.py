@@ -1521,7 +1521,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         st.caption(f"Stories в работе · {len(recommendations)}/{DAILY_STORY_TARGET} · "
                    f"С комментариями · {with_comments}")
         if with_comments < DAILY_STORY_TARGET:
-            st.caption("Чтобы подготовить недостающие комментарии, нажмите «Найти 5 Stories».")
+            st.caption("«Найти 5 Stories» проверяет ленту. При исчерпанном бюджете платная подготовка приостановлена.")
         if not recommendations:
             st.info("Готовых комментариев пока нет.")
             return

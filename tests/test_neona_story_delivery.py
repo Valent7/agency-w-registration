@@ -227,6 +227,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@patch.object(drafts,"_project_paused",lambda owner: False)
 def test_budget_block_preserves_pending_stories_without_empty_cards():
     from streamlit.testing.v1 import AppTest
 
@@ -273,6 +274,7 @@ def test_free_daily_stories_never_calls_preparation_or_reservation():
         scan.assert_called_once_with(owner, [], None)
 
 
+@patch.object(drafts,"_project_paused",lambda owner: False)
 def test_daily_radar_continues_after_empty_filtered_page():
     owner = pilot.PILOT_OWNER
     first = {"recommendations": [], "next_state": "next-page"}
@@ -315,6 +317,7 @@ def test_manual_story_media_fallback_and_public_boundaries():
     assert ui._public_story_choice([photo],123,{ui._story_key(123,2)},True) == (None,False)
 
 
+@patch.object(drafts,"_project_paused",lambda owner: False)
 def test_manual_radar_reports_the_actual_rejection_counts():
     batch = {"recommendations": [], "next_state":None, "rejection_reasons":{"blocked_author":1}}
     with patch.object(drafts,"load_story_reply_topics",return_value={}), \
@@ -352,6 +355,7 @@ def test_better_public_signal_outranks_relationship_and_feed_order():
     assert all(x["audience_rank"] == 0 for x in drafts._rank_stories(items, None, []))
 
 
+@patch.object(drafts,"_project_paused",lambda owner: False)
 def test_later_page_precedes_paid_analysis():
     pages = [{"next_state":"next","recommendations":[{"telegram_id":1,"story_id":1}]},
              {"next_state":None,"recommendations":[{"telegram_id":2,"story_id":1,"audience_rank":8}]}]

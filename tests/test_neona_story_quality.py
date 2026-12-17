@@ -48,6 +48,7 @@ class StoryQualityTests(unittest.TestCase):
             visible = drafts.present_story_selection(7, items)
         self.assertEqual([item["telegram_id"] for item in visible], [2])
 
+    @patch.object(drafts,"_project_paused",lambda owner: False)
     def test_manual_refill_uses_saved_media_without_audience_match(self):
         items = [{"telegram_id": i, "story_id": 9, "audience_rank": 0, "caption": ""}
                  for i in range(1, 7)]
