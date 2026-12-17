@@ -33,5 +33,20 @@ def draft(card):
     need, product, idea, question = rules["routes"][card["intent"]]
     if product != card["product"] or need != card["need"]:
         raise ValueError("Карточка устарела")
-    return (f"{card['address']}, здравствуйте! Я Неона из Агентства W. "
-            f"Увидела у вас «{card['observation']}». Есть идея — {idea}. {question}")
+    observation = card["observation"]
+    intro = f"{card['address']}, здравствуйте! Я Неона из Агентства W."
+    if re.search(r"мышлени|личн\w* стратеги", observation, re.I):
+        return (f"{intro} Вы пишете о работе с мышлением. А если до первой встречи "
+                "человек сможет спокойно сформулировать, что хочет изменить, и принести вам уже ясный запрос? "
+                "Показать, как мог бы начаться такой разговор?")
+    if card["intent"] == "study":
+        return (f"{intro} Вижу у вас «{observation}». Представьте, что ещё до переписки "
+                "будущий участник может понять, подходит ли ему формат. "
+                "Показать, как это объяснить на одной странице?")
+    if card["intent"] == "team":
+        return (f"{intro} Прочитала «{observation}». Как вам идея начинать разговор с будущим "
+                "партнёром с темы, о которой он сам недавно написал? Могу показать пример?")
+    if card["intent"] == "booking":
+        return (f"{intro} Увидела «{observation}». Пока вы на встрече, следующий клиент "
+                "мог бы получить ответы о записи. Какой вопрос вам задают чаще всего?")
+    return f"{intro} В вашем сообщении заметила «{observation}». Подумала, что {idea}. {question}"
