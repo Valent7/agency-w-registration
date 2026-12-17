@@ -413,7 +413,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     chat_id = str(chat["chat_id"])
     initial_progress = (state.get("source_progress") or {}).get("public_message_checkpoints") or {}
     excluded = set(exclude_ids) | set(get_all_shown_candidate_ids_for_stagirite(owner_id))
-    from neona_inbound_draft import excluded_telegram_contacts
+    from neona_telegram_contact_boundaries import excluded_telegram_contacts
     excluded |= (storage._sent_ids(state) | storage._blocked_ids(state)
                  | excluded_telegram_contacts(owner_id, storage._sb_get))
     staged = [

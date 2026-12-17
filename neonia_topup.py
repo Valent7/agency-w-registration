@@ -44,6 +44,8 @@ def save(owner, kind, value=None):
 def render(st, owner, area):
     owner = int(owner)
     prefix = f"topup_{area}_{owner}"
+    if area == "neona":
+        render_catalog(st, owner)
     with st.expander("Добор кандидатов Telegram · время и запуск"):
         try:
             rows = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{owner}",
@@ -200,3 +202,54 @@ def recover_daily_cards(owner, day, cards, excluded):
     except Exception:
         # The panel reports the difference without creating a second search.
         return
+
+
+def request_director_scan(owner):
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner) != PILOT_OWNER:
+        raise PermissionError("Только для директора")
+    try:
+        rows = db._sb_get(TABLE, {"id":"eq."+key(owner,MANUAL), "task_kind":"eq."+MANUAL,
+                                 "owner_telegram_id":f"eq.{owner}", "select":"result"})
+        if not rows or not rows[0]["result"].get("next_msk"):
+            save(owner, MANUAL)
+        return {"ok":True,"message":"Заявка на добор передана Неонии. Обновите кабинет через несколько минут."}
+    except Exception:
+        return {"ok":False,"message":"Не удалось подтвердить заявку на добор Telegram."}
+
+
+def render_catalog(st, owner):
+    from neonia_delegation_policy import PILOT_OWNER
+    if int(owner) != PILOT_OWNER:
+        return
+    from neonia_daily_source import selected_chat_details
+    try:
+        rows = db._sb_get(TABLE, {"owner_telegram_id":f"eq.{owner}",
+            "task_kind":"eq.neonia_public_catalog","select":"result","limit":1})
+        catalog = rows[0]["result"] if rows else {}
+        groups = dict(catalog.get("groups", {}))
+        state, _ = db._workspace_state(owner)
+        chat = selected_chat_details(state)
+        if chat and chat.get("username"):
+            groups.setdefault(str(chat["chat_id"]), dict(title=chat["title"], topic="Бизнес-клубы",
+                public_username=chat["username"].lstrip("@")))
+        scores = (state.get("source_progress") or {}).get("group_scores", {})
+        with st.expander(f"Источники Telegram · {len(groups)} сообществ"):
+            st.caption("Каталог открытых групп по названию и адресу. Показатели последней проверки публикаций и накопленные результаты. Прочерк означает, что проверки ещё не было.")
+            if catalog.get("error"):
+                st.warning("Обновление каталога приостановлено · " + str(catalog["error"]))
+            table = []
+            for key_id, group in groups.items():
+                stat = scores.get(key_id, {})
+                last = stat.get("last", {})
+                table.append({"Группа":group["title"], "Направление":group["topic"],
+                    "Ссылка":"https://t.me/"+group["public_username"],
+                    "Дата UTC":last.get("day","—"), "Публикации":last.get("posts"),
+                    "Авторы":last.get("authors"), "Отобрано":last.get("found"),
+                    "Результат":last.get("reason","—"), "Проверок":stat.get("runs",0),
+                    "Всего отобрано":stat.get("found",0)})
+            if table:
+                st.dataframe(sorted(table,key=lambda r:(-r["Проверок"],r["Группа"])),
+                    hide_index=True,column_config={"Ссылка":st.column_config.LinkColumn("Группа в Telegram")})
+    except Exception:
+        st.warning("Не удалось загрузить результаты по группам Telegram.")
