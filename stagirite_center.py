@@ -5527,6 +5527,7 @@ def _shown_candidate_ids_for_stagirite(
                 shown.update(
                     _normalize_int_ids(info.get("candidate_ids", []))
                 )
+                shown.update(_normalize_int_ids(info.get("commercial_archive", [])))
                 shown.update(
                     _normalize_int_ids(info.get("approved_ids", []))
                 )
@@ -5770,6 +5771,21 @@ def _ensure_weekly_candidates_for_neona(
     from neonia_delegation_policy import PILOT_OWNER
     if owner_id == PILOT_OWNER and saved_preference and owner_pref == "chats":
         from neonia_passes import target
+        if (candidate_ids and last_search.get("commercial_version")
+                and last_search.get("classifier") != "context-2"):
+            import telegram_scout_worker as storage
+            from neonia_intent import hiring
+            state, version = storage._workspace_state(owner_id)
+            if not version:
+                raise RuntimeError("Не удалось проверить сохранённые карточки")
+            archive = set(today_info.get("commercial_archive") or [])
+            for item in state.get("candidates") or []:
+                uid = item.get("telegram_id")
+                if (uid in candidate_ids and uid not in approved_ids and item.get("commercial_version")
+                        and hiring(item.get("observation",""))):
+                    archive.add(uid)
+            today_info["commercial_archive"] = sorted(archive)
+            candidate_ids = [cid for cid in candidate_ids if cid not in archive]
         daily_target = target(today_info,len(candidate_ids))
     missing_count = max(0, daily_target - len(candidate_ids))
     if not missing_count:

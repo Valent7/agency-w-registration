@@ -36,3 +36,10 @@ def test_stale():
     assert not check("Открываю запись на январь",-60)
     with patch.object(policy,"DIGEST","bad"),pytest.raises(RuntimeError):
         check("Открываю запись на январь")
+
+
+def test_vacancy_and_specialist():
+    assert not check("Ищем SMM-специалиста в команду женского блога")
+    assert not check("Ищу в команду менеджера")
+    card=check("Я практик, работаю с мышлением и личной стратегией")
+    assert card["intent"]=="service" and "мышлением" in card["neona_draft"]
