@@ -84,3 +84,31 @@ def test_wall_read_retries_transient_only():
         with patch.object(vk,"_read_vk_professional_posts",side_effect=vk.VKScoutError(f"VK API wall.get: {code} — details")) as read:
             assert vk._public_post_read(1) == ([],result)
             assert read.call_count == 1
+
+
+def test_followup_skips_first_groups_and_requires_public_message():
+    import asyncio
+    import neonia_selected_source as selected
+    groups=[{"chat_id":n,"public_username":"group","title":"Business"} for n in (1,2,3)]
+    authors=[{"telegram_id":42,"name":"Name","username":"public_name","source_chat_id":3,
+              "author_bio":"Лидер команды сетевого бизнеса","professional_messages":[]}]
+    with patch.object(selected.storage,"_discover_public_business_groups",return_value=groups), \
+         patch.object(selected.storage,"_telegram_api_credentials",return_value=(1,"test")), \
+         patch("neonia_chat_daily_worker._read_active_group_authors",return_value=(authors,1)) as read:
+        cards, stats = asyncio.run(selected._additional_public_cards("test",1,{"summary":"Сетевой бизнес"},set(),set(),5,followup=True,previous=[2]))
+    assert read.await_count==1 and stats["checked_group_ids"]==[3] and not cards
+
+
+def test_recovery_checks_durable_count_after_attempt(monkeypatch):
+    from datetime import datetime, timezone
+    import neonia_topup as top
+    now=datetime(2026,12,17,6,tzinfo=timezone.utc)
+    monkeypatch.setattr(top.director_recovery,"checked",None,raising=False)
+    batch={"result":{"daily_candidate_feed":{"daily_batches":{"2026-12-17":{"candidate_ids":[1]}}}}}
+    with patch.object(daily,"morning_access",return_value=True), patch.object(top.db,"_sb_get",side_effect=[[],[batch]]), \
+         patch.object(top.db,"_workspace_state",return_value=({"candidates":[{"telegram_id":1,"business_evidence":["link"]}]},"v")), \
+         patch.object(daily,"_director_morning_results",return_value={}) as run, \
+         patch.object(daily,"_channel",side_effect=lambda name,func,*args,**kw:func()) as claim:
+        top.director_recovery(now)
+        top.director_recovery(now)
+        assert run.call_count==claim.call_count==1

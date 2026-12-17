@@ -117,3 +117,41 @@ def run_due(now=None):
             process(row, local if now else datetime.now(MSK))
         except Exception as exc:
             print(f"[NeoniaTopup] error={type(exc).__name__}", flush=True)
+
+
+def director_recovery(now=None):
+    """One independent morning receipt, also after worker restarts."""
+    from neonia_pilot_daily import PILOT_OWNER, _channel, _director_morning_results, morning_access
+    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Europe/Berlin"))
+    day = local.date()
+    if not 6 <= local.hour < 11 or getattr(director_recovery, "checked", None) == day:
+        return
+    if not morning_access(PILOT_OWNER):
+        return
+
+    def saved():
+        rows = db._sb_get(TABLE, {"owner_telegram_id":f"eq.{PILOT_OWNER}",
+            "task_kind":"eq.daily_candidates","select":"result","order":"updated_at.desc,id.desc",
+            f"result->daily_candidate_feed->daily_batches->{day}":"not.is.null","limit":1})
+        if not rows:
+            return 0
+        batch = rows[0]["result"]["daily_candidate_feed"]["daily_batches"][str(day)]
+        state, version = db._workspace_state(PILOT_OWNER)
+        if not version:
+            raise RuntimeError("workspace unavailable")
+        ids = {int(i) for i in batch.get("candidate_ids", [])}
+        return len(ids & {int(item["telegram_id"]) for item in state.get("candidates", [])
+                          if item.get("telegram_id") and item.get("business_evidence")})
+
+    def check():
+        before = saved()
+        report = _director_morning_results(owner_id=PILOT_OWNER) if before < 5 else {}
+        after = saved()
+        return {"status":"completed" if after >= 5 else "partial", "before":before,
+                "count":after, "attempted":before < 5,
+                "reason":report.get("partners",{}).get("message","")[:600]}
+
+    result = _channel("telegram_recovery",check,day,owner_id=PILOT_OWNER)
+    if result.get("status") not in ("storage_error","claim_unavailable"):
+        director_recovery.checked = day
+    print(f"[TelegramRecovery] status={result.get('status')} count={result.get('count')}",flush=True)
