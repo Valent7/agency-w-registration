@@ -426,7 +426,7 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
     }
 
 
-async def _additional_public_cards(session, primary, approved, excluded, handles, limit, *, followup=False, previous=(), pool=None):
+async def _additional_public_cards(session, primary, approved, excluded, handles, limit, *, followup=False, previous=(), pool=None, commercial=None):
     """Director only. Never join groups, inspect private chats, or write to Telegram."""
     from neonia_chat_daily_worker import _read_active_group_authors
     groups = pool if pool is not None else await storage._discover_public_business_groups(
@@ -436,6 +436,8 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
     cards, checked, scanned, failures = [], 0, 0, 0
     seen = set()
     rejected = {"profession":0, "risk_or_competitor":0, "no_attributed_activity":0}
+    from collections import Counter
+    decisions = Counter()
     checked_ids = []
     results = []
     profiles = 0
@@ -458,6 +460,7 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
         results.append(detail)
         before = len(cards)
         prior = rejected.copy()
+        before_decisions = decisions.copy()
         try:
             authors, count = await asyncio.wait_for(_read_active_group_authors(
                 session, api_id, api_hash, group, excluded, desired=60,
@@ -487,6 +490,23 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             seen.add(uid)
             records = author.get("professional_messages") or []
             from vk_scout import vk_excluded_profession
+            if commercial:
+                from neonia_intent import analyze
+                card, decision = analyze(author,group,commercial)
+                decisions[decision] += 1
+                if not card:
+                    rejected["risk_or_competitor" if decision=="risk_or_provider" else "no_attributed_activity"] += 1
+                    continue
+                legacy = any(_attributed_activity(activities,m["text"],name=author["name"],
+                                 username=author["username"]) for m in records)
+                if not legacy:
+                    decisions["outside_old_post_filter"] += 1
+                cards.append(card)
+                handles.add(handle)
+                excluded.add(uid)
+                if len(cards) >= limit:
+                    break
+                continue
             bio = author.pop("author_bio", "")
             profiles += int(bool(bio))
             if risk_signal(bio) or COMPETITOR.search(bio) or vk_excluded_profession({}, bio + " " + (author.get("public_info") or "")):
@@ -537,9 +557,14 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             detail["reason"] = (f"Без подтверждения занятия {rejected['no_attributed_activity']-prior['no_attributed_activity']}, "
                                 f"профессия {rejected['profession']-prior['profession']}, "
                                 f"риски {rejected['risk_or_competitor']-prior['risk_or_competitor']}")
+        if commercial and authors:
+            counts = decisions - before_decisions
+            detail["reason"] = (f"Нет собственного делового действия {counts['no_owned_action']}, "
+                                f"риск или поставщик {counts['risk_or_provider']}, "
+                                f"нет имени {counts['unusable_name']}, нет свежей ссылки {counts['missing_recent_link']}")
         if len(cards) >= limit:
             break
-    return cards, {"additional_wait":wait,"group_results":results,"checked_group_ids":checked_ids,"bios":profiles,"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
+    return cards, {"decisions":dict(decisions),"additional_wait":wait,"group_results":results,"checked_group_ids":checked_ids,"bios":profiles,"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
                    "additional_errors":failures, "additional_found":len(cards)}
 
 
@@ -563,9 +588,11 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
     if owner_id == PILOT_OWNER:
         excluded.update(storage._known_contact_ids(state))
     from neonia_passes import BERLIN
+    from business_tg import instructions
+    commercial = instructions() if owner_id == PILOT_OWNER else None
     staged = [
         int(card["telegram_id"]) for card in state.get("candidates") or []
-        if (owner_id != PILOT_OWNER or _recent_evidence(card, datetime.now(timezone.utc)))
+        if (owner_id != PILOT_OWNER or (card.get("commercial_version")==commercial["version"] and _recent_evidence(card, datetime.now(timezone.utc))))
         and card.get("business_evidence") and card.get("selected_source_search_saved") and (str(card.get("source_chat_id")) == chat_id or
             (card.get("additional_source") and card.get("selection_origin")==chat_id and
              card.get("selection_day")==datetime.now(BERLIN).date().isoformat()))
@@ -590,7 +617,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         from neonia_pilot_daily import _save_telegram_wait
         from copy import deepcopy
         _find_telegram_wait(owner_id, now)
-        if not chat.get("username") or not (approved or {}).get("summary") or not _approved_activities(approved):
+        if not chat.get("username") or not (approved or {}).get("summary","").strip():
             raise RuntimeError("Нужны открытый источник и утверждённые сегменты аудитории.")
         snapshot = load()
         scores = (state.get("source_progress") or {}).get("group_scores", {})
@@ -606,19 +633,28 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
             for row in rows:
                 for item in row.get("logs") or []:
                     prior.update(int(i) for i in item.get("checked_group_ids") or [])
+        # One bounded re-evaluation per policy revision, preserving contact exclusions.
+        if checkpoint.get("commercial_version") != commercial["version"]:
+            checkpoint["commercial_version"] = commercial["version"]
+            checkpoint["telegram_queue"] = {"day":day,"done":[],"latest":{},"failures":{}}
         remaining = pending(checkpoint,pool,day,prior)
         handles = {_normalized(c.get("username")) for c in state.get("candidates") or []}
         cards, stats = [], {}
         if remaining:
             cards,stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
                 session,0,approved,excluded | {owner_id},handles,min(5,desired_count),
-                followup=True,pool=remaining),95))
+                followup=True,pool=remaining,commercial=commercial),95))
         wait = stats.get("additional_wait",0)
         if wait:
             _save_telegram_wait(owner_id,wait)
         left = record(checkpoint,stats,pool)
         more = left > 0 and len(cards) < desired_count
-        stats.update(qualified=len(cards),suggested=len(cards),can_continue=more,
+        import hashlib
+        stats.update(commercial_version=commercial["version"],kb=commercial["kb"],
+                     portrait=hashlib.sha256(approved["summary"].encode()).hexdigest()[:12],
+                     neona_drafts=sum(bool(c.get("neona_draft")) for c in cards),
+                     routes=[c["intent"] for c in cards],
+                     qualified=len(cards),suggested=len(cards),can_continue=more,
                      remaining_groups=left,catalog_version=snapshot.get("updated_at"),
                      additional_source_ids=list({c["source_chat_id"] for c in cards}))
         summary = (f"Проверено групп за проход — {stats.get('additional_groups',0)}, "

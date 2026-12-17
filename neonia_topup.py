@@ -156,7 +156,9 @@ def director_recovery(now=None):
     if len(ids) >= goal:
         return
     last = batch.get("last_selected_search") or {}
-    if last.get("remaining_groups") == 0 and last.get("catalog_version"):
+    from business_tg import VERSION
+    if (last.get("commercial_version")==VERSION and last.get("remaining_groups") == 0
+            and last.get("catalog_version")):
         from neonia_group_catalog import FILTER
         meta = db._sb_get(TABLE,{**FILTER,"select":"updated_at","limit":1})
         if not meta or meta[0]["updated_at"] == last["catalog_version"]:
@@ -179,7 +181,7 @@ def director_recovery(now=None):
                 "ok":bool(partners.get("ok")),"reason":partners.get("message","")[:600]}
     for retry in range(2):
         result = _channel("telegram_recovery",check,day,owner_id=PILOT_OWNER,
-                          slot=f"queue:{slot}:{retry}")
+                          slot=f"queue:{VERSION}:{slot}:{retry}")
         if not result.get("reused") or result.get("ok"):
             break
     if not result.get("reused"):
