@@ -65,6 +65,19 @@ class StoryUsage:
         response = requests.post(url, **kwargs)
         call["request_id"] = response.headers.get("x-request-id")
         call["http_status"] = response.status_code
+        if response.status_code == 429 and kind == "text":
+            try:
+                error = response.json()["error"]
+                retry = error.get("code") == "rate_limit_exceeded"
+                delay = int(response.headers.get("Retry-After", "0"))
+            except (TypeError, KeyError, ValueError, AttributeError):
+                retry, delay = False, 0
+            if retry and 0 < delay <= 10 and not getattr(self, "_retried", False):
+                import time
+                self._retried = True
+                call["actual_nusd"] = 0
+                time.sleep(delay)
+                return self.request(kind, url, price=price, **kwargs)
         response.raise_for_status()
         data = response.json()
         try:

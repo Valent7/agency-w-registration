@@ -40,3 +40,22 @@ class StoryFinanceTests(TestCase):
         self.assertEqual(values["p_actual_nusd"], 32500)
         self.assertEqual(values["p_requests"][0]["request_id"], "audio-id")
         self.assertIsNone(values["p_requests"][1]["actual_nusd"])
+
+    def test_api_reason_uses_only_known_codes(self):
+        from neona_story_drafts import _provider_reason
+        for code, reason in [("project_spend_limit_exceeded","лимит расходов"),("rate_limit_exceeded","частоты"),("insufficient_quota","квота"),("secret","без распознанной")]:
+            response = Mock(status_code=429)
+            response.json.return_value = {"error":{"code":code,"message":"secret"}}
+            text = _provider_reason(requests.HTTPError(response=response))
+            self.assertIn(reason,text)
+            self.assertNotIn("secret",text)
+
+    def test_only_one_explicit_rate_retry(self):
+        for code, expected in [("rate_limit_exceeded",2),("project_spend_limit_exceeded",1)]:
+            response=Mock(status_code=429,headers={"Retry-After":"1"})
+            response.json.return_value={"error":{"code":code}}
+            response.raise_for_status.side_effect=requests.HTTPError(response=response)
+            with patch.object(finance.requests,"post",return_value=response) as post, patch("time.sleep"):
+                with self.assertRaises(requests.HTTPError):
+                    finance.StoryUsage().request("text","unused")
+                self.assertEqual(post.call_count,expected)
