@@ -154,8 +154,8 @@ def director_recovery(now=None):
     ids = set(batch.get("candidate_ids") or [])
     goal = max(5,int(batch.get("telegram_target",5)))
     last = batch.get("last_selected_search") or {}
-    needs_review = bool(ids and batch.get("commercial_archive") is not None
-                        and batch.get("commercial_review") != "context-3")
+    needs_review = bool(ids and (batch.get("commercial_archive") is not None or last.get("commercial_version"))
+                        and batch.get("commercial_review") != "context-4")
     if len(ids) >= goal and not needs_review:
         return
     from business_tg import VERSION
@@ -183,7 +183,7 @@ def director_recovery(now=None):
                 "ok":bool(partners.get("ok")),"reason":partners.get("message","")[:600]}
     for retry in range(2):
         result = _channel("telegram_recovery",check,day,owner_id=PILOT_OWNER,
-                          slot=f"queue:context-3:{VERSION}:{slot}:{retry}")
+                          slot=f"queue:context-4:{VERSION}:{slot}:{retry}")
         if not result.get("reused") or result.get("ok"):
             break
     if not result.get("reused"):

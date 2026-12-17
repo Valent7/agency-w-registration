@@ -660,7 +660,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         left = record(checkpoint,stats,pool)
         more = left > 0 and len(cards) < desired_count
         import hashlib
-        stats.update(review="context-3",classifier="context-2",commercial_version=commercial["version"],kb=commercial["kb"],
+        stats.update(review="context-4",classifier="context-2",commercial_version=commercial["version"],kb=commercial["kb"],
                      portrait=hashlib.sha256(approved["summary"].encode()).hexdigest()[:12],
                      neona_drafts=sum(bool(c.get("neona_draft")) for c in cards),
                      routes=[c["intent"] for c in cards],

@@ -50,3 +50,13 @@ def test_no_provider_or_replayed_vacancy():
     assert saved_rejection(dict(observation="Ищем SMM-специалиста в команду проекта"))=="hiring"
     assert saved_rejection(dict(observation="Помогаю специалистам автоматизировать приём заявок"))=="automation_provider"
     assert not saved_rejection(dict(observation="Упомянула ChatGPT. Провожу консультации по питанию"))
+
+
+def test_teacher_not_student():
+    from neonia_intent import saved_rejection
+    text="Мы с коллегами записались на обучающий курс массажа"
+    assert not check(text)
+    assert saved_rejection(dict(intent="study",observation=text))
+    assert not check("Они запускают новый курс в январе")
+    assert check("Я владелица цветочной мастерской")["intent"]=="service"
+    assert check("Шью одежду на заказ")["intent"]=="service"

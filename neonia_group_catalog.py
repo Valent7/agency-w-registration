@@ -35,7 +35,14 @@ QUERIES.extend([
     ("Европа","предприниматели Германии"), ("Эксперты","маркетинг экспертов"),
     ("Европа","бизнес Кипр"), ("Бизнес-клубы","бизнес нетворкинг"),
 ])
-THEME = re.compile(r"сетеви|сетевой|сетевого|млм|\bmlm\b|предприним|бизнес|нетворкинг|рекрутинг|косметолог|бьюти|красот|нутрициолог|психолог|коуч|наставник|эксперт|онлайн.школ|онлайн.образован|партн[её]рств", re.I)
+PROFESSIONS = [
+    ("Эксперты","чат фотографов"), ("Бизнес-клубы","чат риэлторов"), ("Эксперты","чат репетиторов"),
+    ("Эксперты","чат дизайнеров"), ("Бизнес-клубы","чат бухгалтеров"), ("Эксперты","организаторы мероприятий"),
+    ("Европа","фотографы Германия"), ("Эксперты","чат юристов"), ("Бизнес-клубы","чат турагентов"),
+    ("Бизнес-клубы","чат производителей"), ("Эксперты","страховые агенты"), ("Здоровье и красота","мастера маникюра"),
+]
+QUERIES.extend(PROFESSIONS)
+THEME = re.compile(r"фотограф|ри[еэ]лтор|репетитор|дизайнер|бухгалтер|организатор.+мероприяти|юрист|турагент|производител|страховы.+агент|маникюр|сетеви|сетевой|сетевого|млм|\bmlm\b|предприним|бизнес|нетворкинг|рекрутинг|косметолог|бьюти|красот|нутрициолог|психолог|коуч|наставник|эксперт|онлайн.школ|онлайн.образован|партн[её]рств", re.I)
 SKIP = re.compile(r"крипт|казино|ставки|спам|взаим[о ]*пиар|чат пиара|накрутк|эротик|18\+|объявлен|барахол|ваканс|резюме|куплю|продам|заработок|бесплатная реклама|арбитраж|пирамида|форекс", re.I)
 
 
@@ -66,6 +73,9 @@ async def discover(session, state, now):
         for _ in range(3):
             idx = state.get("cursor", 0)
             topic, query = QUERIES[idx % len(QUERIES)]
+            if state.get("professional_cursor",0) < len(PROFESSIONS):
+                topic, query = PROFESSIONS[state.get("professional_cursor",0)]
+                state["professional_cursor"] = state.get("professional_cursor",0)+1
             response = await client(SearchRequest(q=query, limit=45))
             for entity in response.chats:
                 item = entry(entity, topic, now)
@@ -89,7 +99,11 @@ def refresh():
     state = row.get("result") or {}
     if not morning_access(PILOT_OWNER):
         return
-    if state.get("next") and datetime.fromisoformat(state["next"]) > now:
+    # Bootstrap the added professions once. Never supersede a Telegram wait,
+    # an in-flight catalog claim, or a retry after an error.
+    bootstrap = (not state.get("professional_cursor") and not state.get("error")
+                 and row.get("updated_at") and now - datetime.fromisoformat(row["updated_at"]) > timedelta(hours=5))
+    if not bootstrap and state.get("next") and datetime.fromisoformat(state["next"]) > now:
         due = datetime.fromisoformat(state["next"])
         refresh.due = due
         if due > now + timedelta(minutes=2):
@@ -118,7 +132,9 @@ def refresh():
     try:
         asyncio.run(asyncio.wait_for(discover(_load_session(PILOT_OWNER),state,now),35))
         prune(state,now)
-        if state["cursor"] % len(QUERIES) == 0:
+        if 0 < state.get("professional_cursor",0) < len(PROFESSIONS):
+            delay = 120
+        elif state["cursor"] % len(QUERIES) == 0:
             delay = 86400
         elif len(state["groups"]) >= 120 and state["cursor"] >= 9:
             delay = 21600
