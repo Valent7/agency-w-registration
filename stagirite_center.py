@@ -5618,6 +5618,9 @@ def _ensure_weekly_candidates_for_neona(
         else {}
     )
 
+    from neonia_delegation_policy import PILOT_OWNER
+    if owner_id == PILOT_OWNER:
+        daily_target = max(daily_target,int(today_info.get("telegram_target",5)))
     candidate_ids = _normalize_int_ids(
         today_info.get("candidate_ids", [])
     )
