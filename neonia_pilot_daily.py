@@ -428,7 +428,9 @@ def _director_morning_results(*, owner_id=PILOT_OWNER):
             partners = ensure_weekly_candidates_for_neona(owner_id, force_prepare=True, morning=True)
             after = progress()
             if (not partners.get("ok") or partners.get("complete") or after[0] != before[0]
-                    or (after == before and not partners.get("candidate_ids"))):
+                    or (after == before and not partners.get("candidate_ids"))
+                    or (owner_id == PILOT_OWNER and after[0] != "contacts"
+                        and (after[1] or {}).get("telegram_followup_day") == datetime.now(timezone.utc).date().isoformat())):
                 break
         else:
             partners["message"] += " Достигнут предел порций за утренний запуск."

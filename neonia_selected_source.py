@@ -109,6 +109,10 @@ def _attributed_activity(activities, content, *, profile=False, name="", usernam
         if own_name:
             role_line = role_line.removeprefix(own_name + " ")
         direct_contact = bool(username and re.search(rf"(?<!\w)@{re.escape(username)}\b", excerpt, re.I))
+        if re.fullmatch(r"я (?:основатель(?:ница)?|владелец|владелица|совладелец|сооснователь|собственник) (?:онлайн школы|школы|салона|студии|клиники|агентства|компании|магазина|бизнеса|центра)(?: .+)?",phrase):
+            business = next((a for a in activities if a[0]=="Владельцы бизнеса"),None)
+            if business:
+                return business, " ".join(excerpt.split())[:220]
         role = ROLE_LABEL.match(role_line)
         named_activity = bool(role and role_line[role.end():].strip())
         if (NETWORK_SELF.fullmatch(phrase) and "?" not in punctuation
@@ -422,10 +426,10 @@ def find_candidates(owner_id, state, approved, session, limit, excluded):
     }
 
 
-async def _additional_public_cards(session, primary, approved, excluded, handles, limit, *, followup=False, previous=()):
+async def _additional_public_cards(session, primary, approved, excluded, handles, limit, *, followup=False, previous=(), pool=None):
     """Director only. Never join groups, inspect private chats, or write to Telegram."""
     from neonia_chat_daily_worker import _read_active_group_authors
-    groups = await storage._discover_public_business_groups(
+    groups = pool if pool is not None else await storage._discover_public_business_groups(
         session, network_first=True, followup=followup, defer_limit=True)
     api_id, api_hash = storage._telegram_api_credentials()
     activities = _approved_activities(approved)
@@ -433,10 +437,13 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
     seen = set()
     rejected = {"profession":0, "risk_or_competitor":0, "no_attributed_activity":0}
     checked_ids = []
+    results = []
     profiles = 0
     skipped = {int(primary), *(int(cid) for cid in previous)}
+    deadline = asyncio.get_running_loop().time()+89
+    wait = 0
     for group in groups:
-        if checked >= 8:
+        if checked >= 8 or asyncio.get_running_loop().time() >= deadline:
             break
         if not group.get("public_username"):
             continue
@@ -446,16 +453,30 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
         skipped.add(group_id)
         checked += 1
         checked_ids.append(group_id)
+        detail = dict(chat_id=group_id, title=group.get("title",""), posts=0, authors=0,
+                      found=0, reason="Нет доступных авторов за 48 часов")
+        results.append(detail)
+        before = len(cards)
+        prior = rejected.copy()
         try:
             authors, count = await asyncio.wait_for(_read_active_group_authors(
                 session, api_id, api_hash, group, excluded, desired=60,
-                message_limit=180, public_only=True, bio_limit=3 if followup else 0), timeout=20)
-        except FloodWaitError:
-            raise
-        except (ValueError, asyncio.TimeoutError):
+                message_limit=180, public_only=True, bio_limit=3 if followup else 0), timeout=min(20,deadline-asyncio.get_running_loop().time()))
+        except FloodWaitError as exc:
+            if pool is None:
+                raise
+            wait = max(1,exc.seconds)
+            detail["reason"] = f"Пауза Telegram · {wait} с"
+            break
+        except (ValueError, asyncio.TimeoutError, RPCError) as exc:
+            detail["reason"] = "Недоступно · " + type(exc).__name__
             failures += 1
             continue
         scanned += count
+        detail.update(posts=count,authors=len(authors))
+        if authors:
+            from neonia_delegation_policy import delegation_hint
+        authors.sort(key=lambda a: not any(delegation_hint(m.get("text")) for m in a.get("professional_messages",[])))
         for author in authors:
             uid = int(author["telegram_id"])
             handle = _normalized(author.get("username"))
@@ -477,19 +498,22 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
                 prefix = "https://t.me/" + group["public_username"].lstrip("@") + "/"
                 link = record.get("url") or ""
                 if (not isinstance(stamp,(int,float)) or not 0 <= datetime.now(timezone.utc).timestamp()-stamp <= 172800
-                        or author.get("source_chat_id") != group_id or not link.startswith(prefix)
-                        or not link[len(prefix):].isdigit()):
+                        or author.get("source_chat_id") != group_id or not link.casefold().startswith(prefix.casefold())
+                        or not link[len(prefix):].isdigit() or link[len(prefix):].startswith("0")):
                     continue
                 evidence = _attributed_activity(activities, record["text"], name=author["name"],
                                                 username=author["username"])
                 by_profile = False
-                if not evidence and bio and len(_normalized(record["text"])) >= 35:
+                if not evidence and bio and delegation_hint(record["text"]) and len(_normalized(record["text"])) >= 35:
                     evidence = _attributed_activity(activities,bio,profile=True,name=author["name"],username=author["username"])
                     by_profile = bool(evidence)
                 if not evidence:
                     continue
                 (segment, _, _, benefit, question), excerpt = evidence
                 day = datetime.fromtimestamp(record["timestamp"], timezone.utc).date().isoformat()
+                if delegation_hint(record["text"]):
+                    benefit = "Обсудить процессы из публикации. " + benefit
+                    question = "Какую часть этой работы вам сейчас важнее всего упростить?"
                 cards.append({**author, "source_type":"telegram_chat", "additional_source":True,
                     "publication_timestamp":stamp, "publication_author":uid,
                     "profile_url": "https://t.me/" + author["username"],
@@ -506,9 +530,14 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
                 rejected["no_attributed_activity"] += 1
             if len(cards) >= limit:
                 break
+        detail["found"] = len(cards)-before
+        if authors:
+            detail["reason"] = (f"Без подтверждения занятия {rejected['no_attributed_activity']-prior['no_attributed_activity']}, "
+                                f"профессия {rejected['profession']-prior['profession']}, "
+                                f"риски {rejected['risk_or_competitor']-prior['risk_or_competitor']}")
         if len(cards) >= limit:
             break
-    return cards, {"checked_group_ids":checked_ids,"bios":profiles,"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
+    return cards, {"additional_wait":wait,"group_results":results,"checked_group_ids":checked_ids,"bios":profiles,"rejected_by_group":rejected, "additional_authors":len(seen), "segments": [a[0] for a in activities], "additional_groups":checked, "additional_posts":scanned,
                    "additional_errors":failures, "additional_found":len(cards)}
 
 
@@ -546,21 +575,38 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
                 "message": reason, "search_diagnostic": {"stop": reason, "restored": len(staged), "can_continue": True}}
     approved = approved_neonia_project_portrait(owner_id)
     session = _load_session(owner_id)
-    cards, checkpoints, report = find_candidates(
-        owner_id, state, approved, session, min(desired_count, 5), excluded,
-    )
+    pool = None
+    if owner_id == PILOT_OWNER and chat.get("username"):
+        from neonia_group_catalog import load, rotate, update_scores
+        now = datetime.now(timezone.utc)
+        _find_telegram_wait(owner_id, now)
+        if not (approved or {}).get("summary") or not _approved_activities(approved):
+            raise RuntimeError("Нет подтверждённых сегментов целевой аудитории.")
+        scores = (state.get("source_progress") or {}).get("group_scores", {})
+        pool = rotate((load().get("result") or {}).get("groups",{}),chat,scores,now)
+    if pool:
+        cards = []
+        checkpoints = {chat_id:dict(initial_progress.get(chat_id) or {})}
+        report = {"ok":True,"source_mode":"chats","source_chat_id":int(chat_id),
+                  "source_signature":source_signature("chats",int(chat_id)),
+                  "candidate_ids":[],"message":f"Каталог Telegram · {len(pool)} групп.",
+                  "search_diagnostic":{"can_continue":False}}
+    else:
+        cards, checkpoints, report = find_candidates(
+            owner_id, state, approved, session, min(desired_count, 5), excluded,
+        )
     checkpoint = checkpoints[chat_id]
     day = datetime.now(timezone.utc).date().isoformat()
     need = min(desired_count, 5) - len(cards)
     followup = checkpoint.get("business_groups_day") == day
     slot_key = "telegram_followup_day" if followup else "business_groups_day"
-    if (owner_id == PILOT_OWNER and need > 0 and checkpoint.get("older_exhausted")
-            and checkpoint.get("members_exhausted") and checkpoint.get(slot_key) != day):
+    if (owner_id == PILOT_OWNER and need > 0 and (pool or (checkpoint.get("older_exhausted")
+            and checkpoint.get("members_exhausted"))) and checkpoint.get(slot_key) != day):
         handles = {_normalized(c.get("username")) for c in [*(state.get("candidates") or []), *cards]}
         try:
             extra, stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
-                session, chat_id, approved, excluded | {owner_id} | {c["telegram_id"] for c in cards},
-                handles, need, followup=followup,
+                session, 0 if pool else chat_id, approved, excluded | {owner_id} | {c["telegram_id"] for c in cards},
+                handles, need, followup=followup, pool=pool,
                 previous=checkpoint.get("first_groups", []) if followup else ()), 95))
         except FloodWaitError as exc:
             from neonia_pilot_daily import _save_telegram_wait
@@ -568,9 +614,12 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
             extra, stats = [], {"additional_wait":exc.seconds}
         except Exception as exc:
             extra, stats = [], {"additional_error":type(exc).__name__}
+        if pool and stats.get("additional_wait") and "group_results" in stats:
+            from neonia_pilot_daily import _save_telegram_wait
+            _save_telegram_wait(owner_id,stats["additional_wait"])
         # Permit one more attempt on a transient failure, never bypass provider waits.
         retry = stats.get("additional_error") in ("TimeoutError", "ConnectionError") or stats.get("additional_errors")
-        if retry and checkpoint.get("business_retry_day") != day:
+        if not pool and retry and checkpoint.get("business_retry_day") != day:
             checkpoint["business_retry_day"] = day
         else:
             checkpoint[slot_key] = day
@@ -583,8 +632,10 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         report["search_diagnostic"]["additional_source_ids"] = list({c["source_chat_id"] for c in extra})
         report["message"] += (f" Дополнительные открытые группы: {stats.get('additional_groups', 0)}, "
                               f"сообщений просмотрено {stats.get('additional_posts',0)}, авторов {stats.get('additional_authors',0)}, найдено {len(extra)}.")
-        if stats.get("additional_wait") or stats.get("additional_error") or stats.get("additional_errors"):
-            report["message"] += " Часть источников недоступна. Соблюдаем время ожидания Telegram."
+        if stats.get("additional_wait"):
+            report["message"] += f" Пауза Telegram · {stats['additional_wait']} с."
+        elif stats.get("additional_error") or stats.get("additional_errors"):
+            report["message"] += f" Недоступные группы или ошибка поиска · {stats.get('additional_error') or stats['additional_errors']}."
     if report["search_diagnostic"].get("additional_groups") is not None:
         checkpoint["business_group_result"] = report["message"]
     elif (owner_id == PILOT_OWNER and followup and checkpoint.get("telegram_followup_day") == day
@@ -603,6 +654,8 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
             raise RuntimeError("Курсор уже обновлён другим поиском. Обновите кабинет.")
         current[chat_id] = checkpoints[chat_id]
         progress["public_message_checkpoints"] = current
+        if pool:
+            update_scores(progress.setdefault("group_scores",{}), report["search_diagnostic"], day)
         live["source_progress"] = progress
         live["candidates"] = storage._merge_candidate_results(live.get("candidates") or [], cards)
         saved = storage._sb_patch("agency_workspace_states", {

@@ -36,7 +36,7 @@ def entry(entity, topic, now):
     username = str(getattr(entity, "username", "") or "")
     if (not getattr(entity, "megagroup", False) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username)
             or any(getattr(entity, k, False) for k in ("scam","fake","restricted","gigagroup"))
-            or not THEME.search(title) or SKIP.search(title)):
+            or not thematic(title)):
         return None
     return dict(chat_id=int(entity.id), title=title, public_username=username,
                 topic=topic, verified=now.isoformat())
@@ -102,6 +102,7 @@ def refresh():
     delay = 60
     try:
         asyncio.run(asyncio.wait_for(discover(_load_session(PILOT_OWNER),state,now),35))
+        prune(state,now)
         if state["cursor"] % len(QUERIES) == 0:
             delay = 86400
         elif len(state["groups"]) >= 120 and state["cursor"] >= 9:
@@ -117,3 +118,63 @@ def refresh():
     if not db._sb_patch(TABLE,{**FILTER,"updated_at":"eq."+claimed[0]["updated_at"]},
                         {"result":state,"updated_at":datetime.now(timezone.utc).isoformat()}):
         raise RuntimeError("catalog conflict")
+
+
+def rotate(groups, selected, scores, now):
+    """Round robin by theme, longest unseen first, then conversion and stable id."""
+    from collections import defaultdict
+    pool = dict(groups)
+    key = str(selected["chat_id"])
+    pool.setdefault(key,dict(chat_id=int(key),title=selected["title"],
+                            public_username=selected["username"].lstrip("@"),
+                            topic="Бизнес-клубы",verified=now.isoformat()))
+    topics = defaultdict(list)
+    def priority(item):
+        score = scores.get(str(item["chat_id"]), {})
+        return (score.get("last",{}).get("day",""),
+                -score.get("found",0)/max(score.get("runs",0),1),item["chat_id"])
+    used = set()
+    for group in sorted(pool.values(),key=priority):
+        username = group["public_username"].casefold()
+        if username in used or (str(group["chat_id"]) != key and not thematic(group["title"])) or datetime.fromisoformat(group["verified"]) < now-timedelta(days=21):
+            continue
+        used.add(username)
+        topics[group["topic"]].append(group)
+    result = []
+    while topics:
+        for topic in sorted(list(topics),key=lambda k:priority(topics[k][0])):
+            result.append(topics[topic].pop(0))
+            if not topics[topic]:
+                del topics[topic]
+    return result
+
+
+def update_scores(scores, stats, day):
+    for item in stats.get("group_results", []):
+        score = scores.setdefault(str(item["chat_id"]), {})
+        score["last"] = dict(item,day=day)
+        score["runs"] = score.get("runs",0)+1
+        score["found"] = score.get("found",0)+item["found"]
+
+
+def thematic(title):
+    if not THEME.search(title) or SKIP.search(title):
+        return False
+    if re.search(r"диванн|путевые заметки|экзокад|психиатрия|мемы|анекдот|игровой|флуд|влв |фандом|фанфик|футбол|чат знакомств для|взаимные подписки",title,re.I):
+        return False
+    if re.search("эксперт",title,re.I) and not re.search(
+            "коуч|бизнес|предприним|школ|обучен|онлайн|продюс|продаж|маркетинг|наставник|психолог|нетворкинг|консультац|продвижен",title,re.I):
+        return False
+    return True
+
+
+def prune(state, now):
+    groups = state.get("groups",{})
+    seen = set()
+    for key, group in sorted(groups.items(),key=lambda p:p[1]["verified"],reverse=True):
+        handle = group["public_username"].casefold()
+        if (handle in seen or not thematic(group["title"])
+                or datetime.fromisoformat(group["verified"]) < now-timedelta(days=21)):
+            state.setdefault("archived",{})[key] = groups.pop(key)
+        else:
+            seen.add(handle)
