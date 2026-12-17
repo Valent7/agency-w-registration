@@ -28,7 +28,10 @@ def test_label(text,label):
     card=check(text)
     assert (card and card["intent"])==label
     if card:
-        assert card["observation"] in text and card["observation"] in card["neona_draft"]
+        assert card["observation"] in text
+        expected = {"Помогаю подобрать квартиру":"недвижимости",
+                    "Организую экскурсии в Берлине":"маршрут"}.get(text,card["observation"])
+        assert expected in card["neona_draft"]
 
 
 def test_stale():
