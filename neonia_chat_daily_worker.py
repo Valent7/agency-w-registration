@@ -142,7 +142,10 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
         scanned = 0
         earliest_activity = datetime.now(UTC) - MAX_GROUP_ACTIVITY_AGE
 
-        async for message in client.iter_messages(entity, limit=max(50, int(message_limit))):
+        options = {"min_id":int(chat["min_post"])} if public_only and chat.get("min_post") else {}
+        async for message in client.iter_messages(entity, limit=max(50, int(message_limit)), **options):
+            if public_only and isinstance(getattr(message,"id",None), int):
+                chat["_latest"] = max(chat.get("_latest",0),int(message.id))
             scanned += 1
             raw_date = getattr(message, "date", None)
             if isinstance(raw_date, datetime) and raw_date.tzinfo is None:

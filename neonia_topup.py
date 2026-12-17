@@ -91,11 +91,19 @@ def process(row, local):
                "task_kind": f"eq.{kind}", "updated_at": f"eq.{row['updated_at']}"}
     if not db._sb_get(TABLE, {**filters, "select":"id"}):
         return
-    # Never replay yesterday's or stale requests after downtime.
+    from neonia_delegation_policy import PILOT_OWNER
+    manual = owner == PILOT_OWNER and not scheduled
+    if manual and paused(owner,local):
+        return
     result = {}
-    if local - due < timedelta(hours=1) and morning_access(owner):
+    if (manual or local - due < timedelta(hours=1)) and morning_access(owner):
         def run():
-            return _director_morning_results(owner_id=owner)
+            from neonia_passes import request
+            mark = request.set(cfg["request"] if manual else "")
+            try:
+                return _director_morning_results(owner_id=owner)
+            finally:
+                request.reset(mark)
         result = _channel("personal_topup" if scheduled else "manual_topup", run,
                           due.date(), owner_id=owner, slot=0 if scheduled else cfg["request"])
         if result.get("status") in ("storage_error", "claim_unavailable"):
@@ -119,39 +127,60 @@ def run_due(now=None):
             print(f"[NeoniaTopup] error={type(exc).__name__}", flush=True)
 
 
+def paused(owner, now):
+    from neonia_pilot_daily import _find_telegram_wait, TelegramSearchPaused
+    try:
+        _find_telegram_wait(owner,now)
+    except TelegramSearchPaused:
+        return True
+    return False
+
+
 def director_recovery(now=None):
-    """One independent morning receipt, also after worker restarts."""
+    """Continue until the durable goal or finite source list is exhausted."""
     from neonia_pilot_daily import PILOT_OWNER, _channel, _director_morning_results, morning_access
-    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Europe/Berlin"))
+    from neonia_passes import BERLIN
+    local = (now or datetime.now(timezone.utc)).astimezone(BERLIN)
     day = local.date()
-    if not 6 <= local.hour < 11 or getattr(director_recovery, "checked", None) == day:
-        return
     if not morning_access(PILOT_OWNER):
         return
-
-    def saved():
+    path = f"result->daily_candidate_feed->daily_batches->{day}"
+    def read_batch():
         rows = db._sb_get(TABLE, {"owner_telegram_id":f"eq.{PILOT_OWNER}",
-            "task_kind":"eq.daily_candidates","select":"result","order":"updated_at.desc,id.desc",
-            f"result->daily_candidate_feed->daily_batches->{day}":"not.is.null","limit":1})
-        if not rows:
-            return 0
-        batch = rows[0]["result"]["daily_candidate_feed"]["daily_batches"][str(day)]
-        state, version = db._workspace_state(PILOT_OWNER)
-        if not version:
-            raise RuntimeError("workspace unavailable")
-        ids = {int(i) for i in batch.get("candidate_ids", [])}
-        return len(ids & {int(item["telegram_id"]) for item in state.get("candidates", [])
-                          if item.get("telegram_id") and item.get("business_evidence")})
-
+            "task_kind":"eq.daily_candidates","select":"batch:"+path,"order":"updated_at.desc,id.desc",
+            path:"not.is.null","limit":1})
+        return (rows[0].get("batch") or {}) if rows else {}
+    batch = read_batch()
+    ids = set(batch.get("candidate_ids") or [])
+    goal = max(5,int(batch.get("telegram_target",5)))
+    if len(ids) >= goal:
+        return
+    last = batch.get("last_selected_search") or {}
+    if last.get("remaining_groups") == 0 and last.get("catalog_version"):
+        from neonia_group_catalog import FILTER
+        meta = db._sb_get(TABLE,{**FILTER,"select":"updated_at","limit":1})
+        if not meta or meta[0]["updated_at"] == last["catalog_version"]:
+            return
+    if paused(PILOT_OWNER,local):
+        return
+    slot = str(last.get("at") or "start")
     def check():
-        before = saved()
-        report = _director_morning_results(owner_id=PILOT_OWNER) if before < 5 else {}
-        after = saved()
-        return {"status":"completed" if after >= 5 else "partial", "before":before,
-                "count":after, "attempted":before < 5,
-                "reason":report.get("partners",{}).get("message","")[:600]}
-
-    result = _channel("telegram_recovery",check,day,owner_id=PILOT_OWNER)
-    if result.get("status") not in ("storage_error","claim_unavailable"):
-        director_recovery.checked = day
-    print(f"[TelegramRecovery] status={result.get('status')} count={result.get('count')}",flush=True)
+        report = _director_morning_results(owner_id=PILOT_OWNER)
+        partners = report.get("partners",{})
+        saved = set(read_batch().get("candidate_ids",[]))
+        count = len(saved)
+        if saved:
+            state,version = db._workspace_state(PILOT_OWNER)
+            if not version:
+                raise RuntimeError("workspace unavailable")
+            count = len(saved & {c.get("telegram_id") for c in state.get("candidates",[]) if c.get("business_evidence")})
+        return {"status":"completed" if count>=goal else "partial",
+                "before":len(ids),"count":count,"attempted":True,
+                "ok":bool(partners.get("ok")),"reason":partners.get("message","")[:600]}
+    for retry in range(2):
+        result = _channel("telegram_recovery",check,day,owner_id=PILOT_OWNER,
+                          slot=f"queue:{slot}:{retry}")
+        if not result.get("reused") or result.get("ok"):
+            break
+    if not result.get("reused"):
+        print(f"[TelegramRecovery] status={result.get('status')} count={result.get('count')}",flush=True)

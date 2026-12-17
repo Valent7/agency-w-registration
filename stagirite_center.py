@@ -5767,6 +5767,10 @@ def _ensure_weekly_candidates_for_neona(
     excluded_for_today.update(previously_shown)
     excluded_for_today.update(candidate_ids)
 
+    from neonia_delegation_policy import PILOT_OWNER
+    if owner_id == PILOT_OWNER and saved_preference and owner_pref == "chats":
+        from neonia_passes import target
+        daily_target = target(today_info,len(candidate_ids))
     missing_count = max(0, daily_target - len(candidate_ids))
     if not missing_count:
         return {"ok": True, "active": True, "complete": True, "candidate_ids": candidate_ids,
@@ -5915,6 +5919,7 @@ def _ensure_weekly_candidates_for_neona(
             or len(reserve_ids)
         ),
         "complete": len(merged_candidate_ids) >= daily_target,
+        "queue": prepared.get("search_diagnostic",{}),
         "message": message,
     }
 
