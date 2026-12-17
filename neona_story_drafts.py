@@ -349,6 +349,33 @@ def _provider_reason(exc):
     }.get(status, f"OpenAI отклонил подготовку комментария. Код HTTP {status or 'неизвестен'}.")
 
 
+def _project_paused(owner_id):
+    rows = storage._sb_get(TASK_TABLE, {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "task_kind": "eq.telegram_story_api_pause", "select": "result",
+        "order": "created_at.desc", "limit": 1,
+    })
+    if not rows:
+        return False
+    info = rows[0]["result"]
+    return (info.get("code") == "project_spend_limit_exceeded"
+            and datetime.fromisoformat(info["until"]) > datetime.now(timezone.utc))
+
+
+def _stop_project(owner_id, exc):
+    reason = _provider_reason(exc)
+    if reason.startswith("Исчерпан лимит расходов проекта"):
+        now = datetime.now(timezone.utc)
+        until = (now.replace(day=1,hour=0,minute=0,second=0,microsecond=0) + timedelta(days=32)).replace(day=1)
+        storage._sb_post(TASK_TABLE, {
+            "id": str(uuid5(NAMESPACE_URL, f"telegram-story-limit:{owner_id}:{now.date()}")),
+            "owner_telegram_id": owner_id, "task_kind": "telegram_story_api_pause",
+            "assignment": "Контроль расходов Telegram Stories", "status":"Выполнено",
+            "result":{"code":"project_spend_limit_exceeded","until":until.isoformat()},
+        }, prefer="resolution=ignore-duplicates,return=representation")
+    return StoryPreparationUnavailable(reason)
+
+
 def prepare_selected_replies(owner_id, *, report_block=False, items=None):
     """Call from the approved execution path, never on a page rerun."""
     from telegram_stories_ui import _api_credentials, _load_session
@@ -357,6 +384,8 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
         if report_block:
             raise StoryPreparationUnavailable("Подготовка комментариев для этого кабинета ещё не подключена.")
         return 0
+    if _project_paused(owner_id):
+        raise StoryPreparationUnavailable("Лимит расходов проекта исчерпан. Платная подготовка приостановлена.")
     text_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     audio_key = os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip()
     if not text_key or not audio_key or text_key == audio_key:
@@ -401,7 +430,7 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
                     _public_content(_load_session(owner_id), _api_credentials(), item, audio_key, usage), timeout=55,
                 ))
             except requests.HTTPError as exc:
-                raise StoryPreparationUnavailable(_provider_reason(exc)) from exc
+                raise _stop_project(owner_id, exc) from exc
             except FloodWaitError as exc:
                 _save_telegram_wait(owner_id, exc.seconds)
                 raise
@@ -411,7 +440,7 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
                 try:
                     draft = _generate(evidence, text_key, usage)
                 except requests.HTTPError as exc:
-                    raise StoryPreparationUnavailable(_provider_reason(exc)) from exc
+                    raise _stop_project(owner_id, exc) from exc
                 except (TimeoutError, requests.Timeout) as exc:
                     raise StoryPreparationUnavailable("OpenAI не ответил вовремя. Резерв операции сохранён.") from exc
                 if evidence["partial_audio"]:
@@ -464,6 +493,14 @@ def _search_and_prepare_replies(owner_id):
 
     if len(working_story_replies(owner_id, items)) >= 5:
         return "Готовы пять актуальных комментариев."
+    if _project_paused(owner_id):
+        if prior.get("day") != today or cursor:
+            batch = _scan_next_stories(owner_id, items, cursor)
+            items = [*items, *batch["recommendations"]]
+        available, _ = _story_set(owner_id, items)
+        return (f"Открытых Stories после отбора: {len(available)}. "
+                "Исчерпан лимит расходов проекта Неоны. Поиск сохранён без новых платных запросов. "
+                "После восстановления бюджета нужна повторная проверка доступа.")
     # Refill vacated slots from the last completed feed before requesting another page.
     if items and not cursor:
         items = sorted(items, key=lambda item: -item.get("audience_rank", 0))

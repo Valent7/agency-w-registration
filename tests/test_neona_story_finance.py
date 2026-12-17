@@ -59,3 +59,20 @@ class StoryFinanceTests(TestCase):
                 with self.assertRaises(requests.HTTPError):
                     finance.StoryUsage().request("text","unused")
                 self.assertEqual(post.call_count,expected)
+
+    def test_project_pause_still_scans_without_paid_preparation(self):
+        import neona_story_drafts as d
+        with patch.object(d,"_project_paused",return_value=True), patch.object(d,"load_story_reply_topics",return_value={}), \
+             patch.object(d,"working_story_replies",return_value=[]), patch.object(d,"_scan_next_stories",return_value={"recommendations":[{}]}) as scan, \
+             patch.object(d,"_story_set",return_value=([{}],{})), patch.object(d,"prepare_selected_replies") as prepare:
+            assert "без новых платных" in d._search_and_prepare_replies(1)
+            assert scan.call_count==1 and prepare.call_count==0
+
+    def test_expired_pause_reopens_without_changing_budgets(self):
+        import neona_story_drafts as d
+        from datetime import datetime, timedelta, timezone
+        for days in [-1,1]:
+            until=(datetime.now(timezone.utc)+timedelta(days=days)).isoformat()
+            rows=[{"result":{"until":until,"code":"project_spend_limit_exceeded"}}]
+            with patch.object(d.storage,"_sb_get",return_value=rows):
+                assert d._project_paused(1) == (days>0)
