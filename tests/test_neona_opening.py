@@ -58,6 +58,20 @@ class TestOpening(unittest.TestCase):
             with self.assertRaises(ValueError):
                 opening.check(result, GOOD)
 
+    def test_first_contact_tone(self):
+        for phrase in ("Пока ты работаешь", "В твоих проектах", "Хочешь пример?",
+                       "Где прячется второй чек?", "Обсудим допродажи?"):
+            with self.subTest(phrase=phrase), self.assertRaises(ValueError):
+                opening.check("Антон, здравствуйте! Я Неона. " + phrase)
+        self.assertEqual(opening.check(GOOD), GOOD)
+
+    def test_new_client_signal(self):
+        ask = Mock(return_value=GOOD)
+        opening.compose(candidate(), PILOT_OWNER, ask, "", instruction="Придумай оффер")
+        system = ask.call_args.args[0]
+        self.assertIn("НОВОГО заказчика", system)
+        self.assertIn("Обращайся на «вы»", system)
+
     def test_guard_before_provider(self):
         ask=Mock()
         for changes in (dict(publication_author=11), dict(publication_timestamp=0),dict(product="X"),
