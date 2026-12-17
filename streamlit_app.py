@@ -3385,6 +3385,9 @@ async def fetch_telegram_private_dialog(
         contacts_result = await client(
             GetContactsRequest(hash=0)
         )
+        account = await client.get_me()
+        if not account or int(account.id) != owner_telegram_id:
+            raise RuntimeError("Telegram не подтвердил владельца кабинета.")
         entity = None
         for user in contacts_result.users:
             if int(user.id) == recipient_telegram_id:
@@ -3402,8 +3405,6 @@ async def fetch_telegram_private_dialog(
             limit=max(10, min(int(limit), 80)),
         ):
             body = str(getattr(item, "message", "") or "").strip()
-            if not body:
-                continue
             messages.append(
                 {
                     "message_id": int(item.id),
@@ -3555,52 +3556,60 @@ def render_neona_telegram_dialog_center(
         "этапе находится разговор Неоны."
     )
 
-    st.caption(
-        "Если автоматический Telegram-worker временно не подхватил ответ, "
-        "кнопка ниже безопасно проверит только уже начатые диалоги Неоны."
-    )
-    if st.button(
-        "🔄 Подхватить входящие сейчас",
-        key=f"neona_dialog_sync_now_{owner_telegram_id}",
-        use_container_width=True,
-    ):
-        try:
-            with st.spinner("Неона проверяет новые ответы Telegram..."):
-                sync_stats = run_sync_owner_once(
-                    int(owner_telegram_id),
-                    str(owner_name or "Владелец"),
-                    initialize_new_dialogs=True,
-                    force_full_scan=True,
-                )
+    from neonia_delegation_policy import PILOT_OWNER
+    director = owner_telegram_id == PILOT_OWNER
+    if director:
+        from neona_director_handoff import LABEL, handoff_status
+        st.caption("Новые ответы проверяет сервер. Здесь можно обновить состояние без повторной отправки.")
+        st.button("Обновить статусы диалогов", key=f"neona_refresh_{owner_telegram_id}")
+    else:
+        st.caption(
+            "Если автоматический Telegram-worker временно не подхватил ответ, "
+            "кнопка ниже безопасно проверит только уже начатые диалоги Неоны."
+        )
+        if st.button(
+            "🔄 Подхватить входящие сейчас",
+            key=f"neona_dialog_sync_now_{owner_telegram_id}",
+            use_container_width=True,
+        ):
+            try:
+                with st.spinner("Неона проверяет новые ответы Telegram..."):
+                    sync_stats = run_sync_owner_once(
+                        int(owner_telegram_id),
+                        str(owner_name or "Владелец"),
+                        initialize_new_dialogs=True,
+                        force_full_scan=True,
+                    )
 
-            replied_now = int(sync_stats.get("replied") or 0)
-            processed_now = int(sync_stats.get("processed") or 0)
-            errors_now = int(sync_stats.get("errors") or 0)
+                replied_now = int(sync_stats.get("replied") or 0)
+                processed_now = int(sync_stats.get("processed") or 0)
+                errors_now = int(sync_stats.get("errors") or 0)
 
-            if replied_now > 0:
-                st.success(
-                    f"✅ Неона подхватила входящие и ответила: {replied_now}."
+                if replied_now > 0:
+                    st.success(
+                        f"✅ Неона подхватила входящие и ответила: {replied_now}."
+                    )
+                elif errors_now > 0:
+                    st.warning(
+                        "Неона проверила входящие, но при обработке возникла ошибка. "
+                        "Автоматический worker нужно проверить отдельно."
+                    )
+                elif processed_now > 0:
+                    st.info(
+                        f"Новых сообщений обработано: {processed_now}. "
+                        "Проверьте карточку диалога ниже."
+                    )
+                else:
+                    st.info("Новых необработанных входящих сейчас не найдено.")
+                st.rerun()
+            except Exception as exc:
+                st.error(
+                    "Не удалось проверить входящие Telegram: "
+                    + friendly_telegram_send_error(exc)
                 )
-            elif errors_now > 0:
-                st.warning(
-                    "Неона проверила входящие, но при обработке возникла ошибка. "
-                    "Автоматический worker нужно проверить отдельно."
-                )
-            elif processed_now > 0:
-                st.info(
-                    f"Новых сообщений обработано: {processed_now}. "
-                    "Проверьте карточку диалога ниже."
-                )
-            else:
-                st.info("Новых необработанных входящих сейчас не найдено.")
-            st.rerun()
-        except Exception as exc:
-            st.error(
-                "Не удалось проверить входящие Telegram: "
-                + friendly_telegram_send_error(exc)
-            )
 
     allowed_kinds = {
+        "first_message_owner_review",
         "first_message",
         "first_video",
         "story_reply",
@@ -3805,7 +3814,9 @@ def render_neona_telegram_dialog_center(
                         or not last_reply_verified
                     )
                 )
-                if retry_candidate:
+                if director:
+                    st.caption(LABEL[handoff_status(state)])
+                if retry_candidate and not director:
                     st.warning(
                         "Последнее входящее отмечено системой, но "
                         "подтверждённого ответа Неоны после него нет."
@@ -12267,6 +12278,7 @@ if telegram_login_valid or remembered_data:
                                             )
                                         st.session_state[history_key] = history
                                     except Exception as exc:
+                                        st.session_state.pop(history_key, None)
                                         st.error(
                                             "Не удалось открыть диалог: "
                                             + friendly_telegram_send_error(exc)
@@ -12319,6 +12331,14 @@ if telegram_login_valid or remembered_data:
                                         st.success(
                                             "Диалог найден. Теперь решение полностью "
                                             "за Директором."
+                                        )
+                                        from neona_director_handoff import render as render_handoff
+                                        render_handoff(
+                                            st, int(telegram_id), int(continue_contact_id), history,
+                                            str(continue_contact.get("name") or ""),
+                                            lambda: run_telegram_async(fetch_telegram_private_dialog(
+                                                telegram_id, continue_contact_id, limit=10,
+                                            )),
                                         )
                                         instruction_key = (
                                             f"neona_continue_instruction_{telegram_id}_"
@@ -12386,7 +12406,7 @@ if telegram_login_valid or remembered_data:
                                                 try:
                                                     generated = ask_neona_draft(
                                                         system_prompt, user_prompt,
-                                                        owner_id=telegram_id, contact_id=contact_id,
+                                                        owner_id=telegram_id, contact_id=continue_contact_id,
                                                     )
                                                     if not generated:
                                                         raise RuntimeError("Неона не сформировала черновик.")
