@@ -6707,6 +6707,12 @@ def generate_neona_first_message(
     *, single_call=False, owner_id=None,
 ):
     """Создаёт одно первое сообщение выбранному контакту."""
+    if contact.get("commercial_version") and contact.get("source_type") == "telegram_chat":
+        from neonia_delegation_policy import PILOT_OWNER
+        from business_tg import draft
+        if str(owner_id) != str(PILOT_OWNER):
+            raise PermissionError("Не подтверждён владелец карточки")
+        return draft(contact)
 
     is_known_contact = (
         contact.get("source")
@@ -11322,6 +11328,12 @@ if telegram_login_valid or remembered_data:
                                                 previous = drafts.get(target_id, drafts.get(str(target_id), {}))
                                                 if previous.get("message"):
                                                     generated = {}
+                                                elif target.get("commercial_version"):
+                                                    generated = {target_id: {
+                                                        "message": generate_neona_first_message(
+                                                            first_name, {}, target, owner_id=telegram_id),
+                                                        "approved": False,
+                                                        "status": "Сообщение подготовлено"}}
                                                 else:
                                                     target["first_message_owner_wishes"] = read_wishes(int(telegram_id))
                                                     target["first_message_history"] = run_telegram_async(

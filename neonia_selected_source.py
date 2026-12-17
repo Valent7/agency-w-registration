@@ -143,7 +143,20 @@ def render_candidate_card(st, card, *, owner_name="", draft=None):
             if isinstance(url, str) and url.startswith("https://t.me/"):
                 st.link_button("Публичное подтверждение", url)
         draft = draft if isinstance(draft, dict) else {}
-        preview = draft.get("message") or daily_introduction(card, owner_name)
+        if card.get("commercial_version"):
+            from business_tg import draft as commercial_draft
+            try:
+                preview = commercial_draft(card)
+            except (OSError, ValueError, KeyError, RuntimeError):
+                st.warning("Не удалось подтвердить актуальность инструкции или публикации.")
+                return
+            st.text("Категория · " + card["category"])
+            st.text("Предполагаемая потребность · " + card["need"])
+            st.text("Продукт · " + card["product"])
+            st.caption("Неония и Неона · " + card["commercial_version"])
+            preview = draft.get("message") or preview
+        else:
+            preview = draft.get("message") or daily_introduction(card, owner_name)
         if preview and not draft.get("sent"):
             st.caption("Неона · черновик первого сообщения")
             st.text(preview)
