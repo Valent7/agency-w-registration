@@ -1400,7 +1400,8 @@ async def _accessible_group_catalog(
         await client.disconnect()
 
 
-async def _discover_public_business_groups(session_string, *, network_first=False, followup=False):
+async def _discover_public_business_groups(session_string, *, network_first=False, followup=False,
+                                           defer_limit=False):
     api_id, api_hash = _telegram_api_credentials()
     client = TelegramClient(StringSession(session_string), api_id, api_hash, flood_sleep_threshold=0)
     await client.connect()
@@ -1427,7 +1428,8 @@ async def _discover_public_business_groups(session_string, *, network_first=Fals
         if network_first and len(choices) > 8:
             start = (datetime.now(timezone.utc).toordinal() * 37) % len(choices)
             choices = choices[start:] + choices[:start]
-        return choices[:8]
+        # The director filters the already discovered list before reading up to eight groups.
+        return choices if defer_limit else choices[:8]
     finally:
         await client.disconnect()
 
