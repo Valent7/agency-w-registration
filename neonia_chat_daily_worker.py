@@ -101,7 +101,7 @@ def _daily_task_source(storage, owner_id, day):
 
 
 async def _read_active_group_authors(session_string, api_id, api_hash, chat,
-                                     excluded, desired=30, message_limit=800, *, public_only=False):
+                                     excluded, desired=30, message_limit=800, *, public_only=False, bio_limit=0):
     """Read recent HUMAN authors from the exact selected group.
 
     This is the primary path for large groups where Telegram may hide the full
@@ -238,6 +238,17 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
             if len(authors) >= desired and scanned >= min(message_limit, 120):
                 break
 
+        if public_only and bio_limit:
+            from telethon.tl.functions.users import GetFullUserRequest
+            from telethon.errors import RPCError
+            for item in list(authors.values())[:min(3,bio_limit)]:
+                try:
+                    profile = await client(GetFullUserRequest(item["telegram_id"]))
+                    item["author_bio"] = str(getattr(profile.full_user, "about", "") or "")[:500]
+                except FloodWaitError:
+                    raise
+                except (ValueError, RPCError):
+                    continue
         for item in authors.values():
             snippets = " | ".join(item.get("group_messages") or [])
             item["public_info"] = (
