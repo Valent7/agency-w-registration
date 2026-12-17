@@ -41,11 +41,38 @@ def save(owner, kind, value=None):
     return result
 
 
+def current_batch(owner):
+    day = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    path = f"result->daily_candidate_feed->daily_batches->{day}"
+    rows = db._sb_get(TABLE,{"owner_telegram_id":f"eq.{int(owner)}","task_kind":"eq.daily_candidates",
+        "select":"batch:"+path,path:"not.is.null","order":"updated_at.desc,id.desc","limit":1})
+    return (rows[0].get("batch") or {}) if rows else {}
+
+
 def render(st, owner, area):
     owner = int(owner)
+    from neonia_delegation_policy import PILOT_OWNER
+    director = owner == PILOT_OWNER
     prefix = f"topup_{area}_{owner}"
     if area == "neona":
         render_catalog(st, owner)
+        if director:
+            try:
+                batch = current_batch(owner)
+                size = len(set(batch.get("candidate_ids") or []))
+                goal = max(5,int(batch.get("telegram_target",5)))
+                if size >= goal:
+                    st.caption(f"Дневная цель достигнута · {size} карточек. Дополнительный поиск сохранит все карточки.")
+                    if st.button("🔄 Добрать ещё 5",key=prefix+"_extra"):
+                        response = request_director_scan(owner)
+                        if response["ok"]:
+                            st.info(response["message"])
+                        else:
+                            st.warning(response["message"])
+                elif batch.get("last_selected_search",{}).get("remaining_groups") is not None:
+                    st.caption(batch["last_selected_search"].get("message",""))
+            except Exception:
+                st.warning("Не удалось проверить сохранённые карточки Telegram.")
     with st.expander("Добор кандидатов Telegram · время и запуск"):
         try:
             rows = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{owner}",
@@ -53,11 +80,17 @@ def render(st, owner, area):
                 "order":"updated_at.desc"})
             by_kind = {r["task_kind"]:r["result"] for r in rows}
             saved = by_kind.get(AUTO, {}).get("time")
-            st.caption("Утренняя выдача в 04:00 МСК. Добор дополняет подборку до пяти. Stories запускаются отдельно вручную. "
+            if director:
+                st.caption("Неония работает круглосуточно порциями до восьми групп. После 5/5 новый поиск запускается вручную. Паузы Telegram соблюдаются. Отправки нет.")
+            else:
+                st.caption("Утренняя выдача в 04:00 МСК. Добор дополняет подборку до пяти. Stories запускаются отдельно вручную. "
                        "Сообщения кандидатам не отправляются.")
-            st.write(f"Автодобор ежедневно в {saved} МСК" if saved else "Автодобор выключен")
+            if director:
+                st.write(f"Дополнительная проверка в {saved} МСК" if saved else "Круглосуточный добор включён")
+            else:
+                st.write(f"Автодобор ежедневно в {saved} МСК" if saved else "Автодобор выключен")
             with st.form(prefix + "_form"):
-                enabled = st.checkbox("Включить ежедневный автодобор", value=bool(saved))
+                enabled = st.checkbox("Дополнительная проверка по расписанию" if director else "Включить ежедневный автодобор", value=bool(saved))
                 clock = st.time_input("Время по Москве", value=time.fromisoformat(saved or "12:00"), step=60)
                 if st.form_submit_button("Сохранить время"):
                     save(owner, AUTO, clock.strftime("%H:%M") if enabled else None)
@@ -66,12 +99,18 @@ def render(st, owner, area):
             if pending:
                 st.info("Заявка на добор принята. Обновите страницу через несколько минут.")
             if st.button("Добрать сейчас", key=prefix + "_now", disabled=bool(pending)):
-                save(owner, MANUAL)
+                if director:
+                    reply = request_director_scan(owner)
+                    if not reply["ok"]:
+                        st.warning(reply["message"])
+                        return
+                else:
+                    save(owner, MANUAL)
                 st.rerun()
             for row in rows:
                 last = row["result"].get("last")
                 if last:
-                    st.caption(f"Последний запуск · {last['when']} МСК · Telegram {last['people']}/5" if last.get("ok") else
+                    st.caption(f"Последний запуск · {last['when']} МСК · Telegram · {last['people']} чел." if last.get("ok") else
                                "Добор не завершён. Проверьте подключение Telegram и источник поиска.")
                     break
         except Exception:
@@ -156,21 +195,15 @@ def render_director_health(st, owner):
                         issues.append(f"{label} — срок токена до {deadline.date().isoformat()}.")
             if (health.get("models") or {}).get("catalog_http") != 200:
                 issues.append("Нет подтверждения доступа к списку моделей.")
+        batch = current_batch(owner)
+        if batch:
+            size = len(set(batch.get("candidate_ids") or []))
+            goal = max(5,int(batch.get("telegram_target",5)))
+            if size < goal:
+                issues.append(f"Telegram — {size}/{goal}. " + (batch.get("last_selected_search") or {}).get("message",""))
+        elif local.hour >= 3:
+            issues.append("Нет подтверждения сегодняшней выдачи Telegram.")
         if local.hour >= 3:
-            if not any(r.get("channel") == "director_morning" for r in records):
-                issues.append("Утренний запуск Telegram не зарегистрирован.")
-            run = next((r for r in records if r.get("channel") in
-                        ("director_morning", "manual_topup", "personal_topup")), None)
-            if run:
-                partners = run.get("partners") or {}
-                size = len(set(partners.get("candidate_ids") or []))
-                if size < 5:
-                    if not run.get("status"):
-                        issues.append("Поиск Telegram начат, завершение не подтверждено.")
-                    elif run.get("error") or not partners.get("ok"):
-                        issues.append("Сбой поиска Telegram. Проверьте авторизацию и источник.")
-                    else:
-                        issues.append(f"Telegram — {size}/5. Для остальных нет новых подтверждённых профилей.")
             vk_run = next((r for r in records if r.get("channel") == "vk"), {})
             if not vk_run:
                 issues.append("Выдача VK за сегодня не подтверждена.")

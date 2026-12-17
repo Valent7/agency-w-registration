@@ -70,3 +70,14 @@ def test_catalog_is_director_only_and_requests_coalesce():
         get.assert_not_called()
         assert top.request_director_scan(PILOT_OWNER)["ok"]
         save.assert_not_called()
+
+
+def test_director_extra_five_visible_after_daily_goal():
+    from neonia_delegation_policy import PILOT_OWNER
+    app = AppTest.from_string("import streamlit as st\nfrom neonia_topup import render\nrender(st,"+str(PILOT_OWNER)+",'neona')")
+    with patch.object(top,'render_catalog'), patch.object(top,'current_batch',return_value={'candidate_ids':[1,2,3,4,5]}), patch.object(top.db,'_sb_get',return_value=[]), patch.object(top,'request_director_scan',return_value={'ok':True,'message':'OK'}) as send:
+        app.run()
+        assert not app.exception
+        assert app.button[0].label == '🔄 Добрать ещё 5'
+        app.button[0].click().run()
+        send.assert_called_once_with(PILOT_OWNER)
