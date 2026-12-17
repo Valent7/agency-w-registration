@@ -24,8 +24,7 @@ def instructions():
     return rules
 
 
-def draft(card):
-    rules = instructions()
+def validate_card(card, rules):
     if (card["commercial_version"] != rules["version"] or card["kb"] != rules["kb"]
             or not 0 <= datetime.now(timezone.utc).timestamp()-card["publication_timestamp"] <= 172800
             or card["publication_author"] != card["telegram_id"]):
@@ -33,6 +32,12 @@ def draft(card):
     need, product, idea, question = rules["routes"][card["intent"]]
     if product != card["product"] or need != card["need"]:
         raise ValueError("Карточка устарела")
+    return idea, question
+
+
+def draft(card):
+    rules = instructions()
+    idea, question = validate_card(card, rules)
     observation = card["observation"]
     intro = f"{card['address']}, здравствуйте! Я Неона из Агентства W."
     if card["intent"] == "service":
