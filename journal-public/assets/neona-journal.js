@@ -20,18 +20,9 @@
   var ownerName = '';
   var identityLoading = null;
   function referralCode() {
-    var query = new URL(window.location.href).searchParams;
-    var ref = query.get('ref');
-    try {
-      if (query.has('ref')) {
-        // Preserve even an invalid explicit code so the server can reject it.
-        sessionStorage.setItem('agency-w-neona-ref', ref || 'invalid');
-        return ref || 'invalid';
-      }
-      return sessionStorage.getItem('agency-w-neona-ref') || '';
-    } catch (e) {
-      return query.has('ref') ? (ref || 'invalid') : '';
-    }
+    // Never use another invitation from a previous page in this tab.
+    const all=new URL(location.href).searchParams.getAll('ref');
+    return !all.length?'':all.length===1&&/^W[1-9][0-9]{4,14}$/.test(all[0])?all[0]:'invalid';
   }
   function calculatedTime() {
     var result = document.getElementById('result');
@@ -61,6 +52,7 @@
       if(!response.ok || !data.session)throw Error(data.error||'Не удалось определить владельца.');
       session=data.session;ownerName=data.owner_name||'Агентство W';
       if(ui) {
+        try{presentHost(data)}catch(_){/* Optional media cannot block booking. */}
         ui.title.textContent='Неона · Агентство W';
         var first=ui.log.firstElementChild;
         if(first&&first.classList.contains('from-neona'))
@@ -134,6 +126,73 @@
     ui.panel.hidden = true;
     ui.open.setAttribute('aria-expanded', 'false');
     ui.open.focus({preventScroll:true});
+  }
+  // A single verified session supplies both the public card and the booking form.
+  function presentHost(data) {
+    const header=document.querySelector('body > header'),main=document.querySelector('main');
+    if(!header||!main||document.getElementById('wj-host'))return;
+    const nav=header.querySelector('nav'),card=data.card||{},name=ownerName;
+    const style=node('style');
+    style.textContent=`
+    .wj-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .wj-top{display:flex;align-items:center;gap:10px;text-align:left;background:none;border:none;padding:2px;cursor:pointer;color:#fff4db;font:600 15px/1.35 system-ui}
+    .wj-top span:not(.wj-face){max-width:145px;overflow-wrap:anywhere}
+    .wj-top small,.wj-label{display:block;color:#e3ba64;font:600 11px/1.5 system-ui;letter-spacing:.1em;text-transform:uppercase}
+    .wj-face{display:inline-grid;place-items:center;overflow:hidden;border:1.5px solid #e6bf74;box-shadow:0 0 0 3px #caa86222;background:#13334a;color:#ffdd97;flex:none;border-radius:50%;font:24px Georgia,serif;width:64px;height:64px}
+    .wj-face img{width:100%;height:100%;border-radius:inherit;object-fit:cover;display:block;min-height:0;min-width:0}
+    .wj-top:hover .wj-face{box-shadow:0 0 0 4px #daa95766}
+    nav.wj-header{max-width:1340px;gap:14px}
+    #wj-host{scroll-margin-top:185px;display:flex;align-items:center;justify-content:center;gap:clamp(28px,5vw,70px);margin:0 auto;padding:clamp(38px,6vw,80px) 24px;max-width:1060px;border-bottom:1px solid #caaa6040;color:#fffcf4;text-align:left}
+    #wj-host .wj-face{width:clamp(170px,21vw,246px);height:auto;aspect-ratio:4/5;box-shadow:0 0 0 7px #061325,0 0 0 8px #dbb66a55}
+    #wj-host .wj-info{max-width:620px;min-width:0;overflow-wrap:anywhere}
+    #wj-host h2{margin:8px 0 12px;color:#fffbef;font:normal clamp(32px,4vw,48px)/1.13 Georgia,serif}
+    #wj-host p{color:#d8e4ed;white-space:pre-line;font:17px/1.65 system-ui;margin:12px 0}
+    #wj-host .wj-links{display:flex;flex-wrap:wrap;gap:7px 20px;margin-top:16px}
+    #wj-host a{font:16px system-ui;color:#f6cb78;text-decoration:underline;text-underline-offset:4px}
+    #wj-host video,#wj-host audio{display:block;width:100%;max-width:480px;max-height:380px;margin:12px auto 16px;border-radius:14px}
+    .wj-meet{font:700 16px system-ui;color:#07192d;background:linear-gradient(110deg,#ffe2a5,#edbf68);border:0;border-radius:28px;padding:14px 22px;cursor:pointer;margin-top:20px}
+    #agency-w-neona .wj-face{float:left;width:48px;height:48px;margin:0 13px 10px 0;font-size:18px}
+    #agency-w-neona .neona-booking form{clear:both}
+    @media(max-width:1190px){nav.wj-header .links{order:3;flex:1 0 100%;justify-content:center;gap:8px 16px}nav.wj-header{flex-wrap:wrap;padding:9px 18px;gap:9px}}
+    @media(max-width:680px){#wj-host{flex-direction:column;text-align:center;padding:40px 15px;scroll-margin-top:205px}#wj-host .wj-links{justify-content:center}.wj-top .wj-caption{display:none}.wj-top .wj-face{width:49px;height:49px;font-size:19px}.wj-header .brand{gap:7px}.wj-header .brand img{width:44px;height:44px}.wj-header .brand small{font-size:9px}.wj-header .brand b{font-size:16px}.wj-header .links a{font-size:12px}.wj-header .links .btn{padding:5px 10px}}
+    `;
+    document.head.append(style);
+    function face(large){
+      const f=node('span','wj-face');
+      const initials=name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase();
+      if(card.photo&&card.photo.startsWith('data:image/jpeg;base64,')){
+        const img=node('img');img.alt=large?name:'';img.onerror=()=>{f.textContent=initials};img.src=card.photo;f.append(img);
+      }else f.textContent=initials;
+      return f;
+    }
+    const bar=nav||header;bar.classList.add('wj-header');
+    const top=node('button','wj-top'),caption=node('span','wj-caption');
+    top.type='button';top.setAttribute('aria-label','Вас приглашает '+name+'. Познакомиться');
+    caption.append(node('small','','Вас приглашает'),name);top.append(caption,face(false));bar.append(top);
+    const host=node('section'),info=node('div','wj-info');
+    host.id='wj-host';host.tabIndex=-1;host.setAttribute('aria-label','Знакомство с '+name);
+    if(card.photo)host.append(face(true));
+    info.append(node('span','wj-label','Давайте познакомимся'),node('h2','',name));
+    if(card.story||card.media)info.append(node('span','wj-label','Почему я здесь'));
+    info.append(node('p','',card.story||'Выберите удобное время для личного разговора о том, какие задачи вам хочется передать помощнику.'));
+    if(card.media&&card.media.startsWith('https://')){
+      const media=node(card.kind==='video'?'video':'audio');media.controls=true;media.preload='none';media.playsInline=true;
+      media.onerror=()=>media.replaceWith(node('p','','Запись недоступна. Обновите страницу или выберите время встречи.'));
+      media.src=card.media;info.append(media);
+    }
+    const links=node('div','wj-links');
+    function contact(text,href){const a=node('a','',text);a.href=href;a.target='_blank';a.rel='noopener noreferrer';links.append(a)}
+    if(card.tg)contact('Telegram','https://t.me/'+encodeURIComponent(card.tg));
+    if(card.wa)contact('WhatsApp','https://wa.me/'+card.wa.replace(/\D/g,''));
+    if(card.email)contact('Написать письмо','mailto:'+card.email);
+    if(links.childElementCount)info.append(links);
+    const meet=node('button','wj-meet','Познакомиться лично →');meet.type='button';
+    meet.addEventListener('click',()=>{openChat();if(ui.booking.hidden)showBooking('')});
+    info.append(meet);host.append(info);
+    const calc=main.querySelector('section.calculator'),end=main.querySelector('#reader-connection');
+    if(calc)calc.after(host);else if(end)end.before(host);else main.append(host);
+    top.addEventListener('click',()=>{host.focus({preventScroll:true});host.scrollIntoView({block:'center'})});
+    ui.bookTitle.before(face(false));
   }
   function build() {
     if (document.getElementById('agency-w-neona')) return;
@@ -484,7 +543,7 @@
         var response=await fetch(APPOINTMENT,{method:'POST',mode:'cors',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'confirm',session:session,offer:offer,consent:true})});
         var data=await response.json();
         if(!response.ok||!data.booked)throw Error(data.error||'Нет подтверждения календаря.');
-        var message='Встреча с '+data.owner_name+' подтверждена: '+data.slot+'. Формат: '+data.format+'. Запись внесена в календарь.';
+        var message='Встреча подтверждена. Ваш собеседник — '+data.owner_name+'. '+data.slot+'. Формат: '+data.format+'. Запись внесена в календарь.';
         form.reset();hideBooking();addMessage('assistant',message);
       }catch(e){invalidate();meetingStatus.style.color='#a12626';meetingStatus.textContent=e.message||'Не удалось получить подтверждение. Перед повтором уточните запись у организатора.';}
       finally{Array.from(form.elements).forEach(function(e){e.disabled=false;});}
@@ -495,6 +554,13 @@
     document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!panel.hidden)closeChat();});
     send.addEventListener('click',sendMessage);
     input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage();}});
+    ensureIdentity().catch(function(){
+      if(referralCode()){
+        const warn=node('p','','Не удалось подтвердить приглашение. Проверьте ссылку перед записью.');
+        warn.style.cssText='padding:12px 20px;text-align:center;color:#ffdf99';
+        document.querySelector('main')?.prepend(warn);
+      }
+    });
     if (document.getElementById('result')) {
       var box = node('div', 'neona-result-box');
       var heading = node('strong', '', 'Хотите вернуть часть этих часов?');
@@ -535,7 +601,7 @@
       var data=await response.json();
       if(!response.ok||!data.reply)throw Error(data.error||'Не удалось получить ответ.');
       if(data.session) session=data.session;
-      if(data.owner_name) ownerName=data.owner_name;
+      // The calendar identity remains the one returned by the verification request.
       if(data.reply.includes('Нажмите «Записаться на встречу»')){showBooking(msg);return;}
       if(/офф?лайн|очно или|передам|придут все детали|встреч[ау].{0,30}(?:подтверждена|назначена|записана|передан)|записал[аи]? вас|записаться на встречу»/i.test(data.reply))
         data.reply='Встречи проходят онлайн в Zoom, Telegram или WhatsApp. Чтобы выбрать удобное время и проверить календарь, нажмите «Онлайн-встреча».';
