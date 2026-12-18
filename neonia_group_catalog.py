@@ -88,7 +88,7 @@ async def discover(session, state, now):
 
 
 def refresh():
-    from neonia_pilot_daily import _find_telegram_wait, _save_telegram_wait, morning_access
+    from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, _save_telegram_wait, morning_access
     from telegram_stories_ui import _load_session
     from neonia_daily_source import selected_chat_details
     now = datetime.now(timezone.utc)
@@ -113,7 +113,14 @@ def refresh():
                 db._sb_patch(TABLE,{**FILTER,"updated_at":"eq."+row["updated_at"]},
                              {"result":state,"updated_at":now.isoformat()})
         return
-    _find_telegram_wait(PILOT_OWNER, now)
+    try:
+        _find_telegram_wait(PILOT_OWNER, now)
+    except TelegramSearchPaused as pause:
+        if pause.until is None:
+            raise
+        # The next invocation must still check storage for an extended wait.
+        refresh.due = pause.until
+        return
     selected = selected_chat_details(db._workspace_state(PILOT_OWNER)[0])
     if not selected or not selected.get("username"):
         return

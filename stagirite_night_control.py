@@ -382,14 +382,8 @@ def worker_forever(poll_seconds=60):
             except Exception as exc:
                 print(f"[StagiriteMorning] access_failure={type(exc).__name__}", flush=True)
             try:
-                from neonia_topup import run_due, director_recovery
-                run_due()
-                director_recovery()
+                from neonia_topup import director_tick
+                director_tick()
             except Exception as exc:
-                print(f"[NeoniaTopup] cycle_failure={type(exc).__name__}", flush=True)
-            try:
-                from neonia_group_catalog import refresh
-                refresh()
-            except Exception as exc:
-                print(f"[NeoniaCatalog] error={type(exc).__name__}",flush=True)
+                print(f"[DirectorWatch] error={type(exc).__name__}", flush=True)
         time.sleep(poll_seconds)

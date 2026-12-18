@@ -653,7 +653,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         if remaining:
             cards,stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
                 session,0,approved,excluded | {owner_id},handles,min(5,desired_count),
-                followup=True,pool=remaining,commercial=commercial),95))
+                followup=True,pool=remaining[:2],commercial=commercial),95))
         wait = stats.get("additional_wait",0)
         if wait:
             _save_telegram_wait(owner_id,wait)

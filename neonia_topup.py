@@ -120,11 +120,20 @@ def run_due(now=None):
     rows = db._sb_get(TABLE, {"task_kind": f"in.({AUTO},{MANUAL})",
         "result->>next_msk": f"lte.{minute(local)}",
         "select":"id,owner_telegram_id,task_kind,result,updated_at", "order":"updated_at.asc"})
-    for row in rows:
+    from neonia_delegation_policy import PILOT_OWNER
+    touched = False
+    # Prefer the explicit request. Do not spend a second pass in this tick.
+    for row in sorted(rows, key=lambda r: r["task_kind"] != MANUAL):
         try:
+            if int(row["owner_telegram_id"]) == PILOT_OWNER:
+                if touched or not director_ready(local):
+                    continue
+                touched = True
             process(row, local if now else datetime.now(MSK))
         except Exception as exc:
             print(f"[NeoniaTopup] error={type(exc).__name__}", flush=True)
+
+    return touched
 
 
 def paused(owner, now):
@@ -188,3 +197,77 @@ def director_recovery(now=None):
             break
     if not result.get("reused"):
         print(f"[TelegramRecovery] status={result.get('status')} count={result.get('count')}",flush=True)
+
+
+def director_ready(now):
+    """Use durable deadlines across restarts. On storage failure never probe Telegram."""
+    from neonia_delegation_policy import PILOT_OWNER
+    from neonia_pilot_daily import _find_telegram_wait, TelegramSearchPaused
+    try:
+        _find_telegram_wait(PILOT_OWNER, now)
+    except TelegramSearchPaused as pause:
+        if not pause.until:
+            raise
+        if getattr(director_ready, "reported", None) != pause.until:
+            print(f"[DirectorWatch] paused_until_utc={pause.until.isoformat()}", flush=True)
+            director_ready.reported = pause.until
+        return False
+    rows = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{PILOT_OWNER}",
+        "task_kind": "eq.neonia_v85_scan_run",
+        "result->>channel": "in.(director_morning,personal_topup,manual_topup,telegram_recovery,story_watch)",
+        "select": "updated_at", "order": "updated_at.desc", "limit": 1})
+    return not rows or now >= datetime.fromisoformat(rows[0]["updated_at"]) + timedelta(minutes=4)
+
+
+def story_watch(now):
+    """One bounded public caption scan per window. No model or delivery calls."""
+    from neonia_pilot_daily import (PILOT_OWNER, BERLIN, _channel, _run_filters,
+                                     _find_telegram_wait, load_story_reply_topics)
+    local = now.astimezone(BERLIN)
+    if not 6 <= local.hour < 21:
+        return False
+    day, slot = local.date(), (local.hour - 6) // 3
+    name = "story_watch"
+    filters = _run_filters(name, day, PILOT_OWNER, slot)
+    if db._sb_get(TABLE, {**filters, "select": "id", "limit": 1}):
+        return False
+
+    def scan():
+        from neonia_selected_source import selected_search_lock
+        from neona_story_drafts import present_story_selection, _scan_next_stories
+        with selected_search_lock(PILOT_OWNER, scope="stories"):
+            _find_telegram_wait(PILOT_OWNER, datetime.now(timezone.utc))
+            saved = load_story_reply_topics(PILOT_OWNER) or {}
+            items = saved.get("recommendations", [])
+            visible = present_story_selection(PILOT_OWNER, items)
+            if len(visible) < 5:
+                cursor = saved.get("next_state") if saved.get("day") == day.isoformat() else None
+                _scan_next_stories(PILOT_OWNER, items, cursor)
+                saved = load_story_reply_topics(PILOT_OWNER) or {}
+                visible = present_story_selection(PILOT_OWNER, saved.get("recommendations", []))
+            ready = sum(bool((v.get("draft") or {}).get("reply")) for v in visible)
+            return {"status": "completed" if len(visible) >= 5 else "partial",
+                    "found": len(visible), "ready": ready}
+
+    report = _channel(name, scan, day, owner_id=PILOT_OWNER, slot=slot)
+    print(f"[DirectorWatch] stories={report.get('status')} found={report.get('found')} "
+          f"ready={report.get('ready')} error={report.get('error')}", flush=True)
+    return True
+
+
+def director_tick():
+    """Run other owners even during a director cooldown. Never stack director passes."""
+    from neonia_pilot_daily import PILOT_OWNER, morning_access
+    now = datetime.now(timezone.utc)
+    if getattr(director_tick, "heartbeat", now) <= now:
+        print("[DirectorWatch] checking", flush=True)
+        director_tick.heartbeat = now + timedelta(minutes=10)
+    if run_due() or not morning_access(PILOT_OWNER) or not director_ready(now):
+        return
+    if story_watch(now):
+        return
+    director_recovery()
+    # Refresh the discovery catalogue only when recovery did no work.
+    if director_ready(datetime.now(timezone.utc)):
+        from neonia_group_catalog import refresh
+        refresh()

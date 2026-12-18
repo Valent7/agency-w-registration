@@ -84,16 +84,21 @@ def load_story_reply_topics(owner_id):
 class TelegramSearchPaused(RuntimeError):
     """An existing Telegram cooldown still applies."""
 
+    def __init__(self, message, *, until=None):
+        super().__init__(message)
+        self.until = until
+
 
 def _find_telegram_wait(owner_id, now):
     rows = telegram._sb_get(TASK_TABLE, {
         "owner_telegram_id": f"eq.{owner_id}", "task_kind": "eq.neonia_telegram_floodwait",
-        "select": "result", "order": "created_at.desc", "limit": 1,
+        "select": "result", "order": "result->>until.desc.nullslast", "limit": 1,
     })
     if rows:
+        # All deadlines are stored as UTC ISO strings by _save_telegram_wait.
         until = datetime.fromisoformat(rows[0]["result"]["until"])
         if until > now:
-            raise TelegramSearchPaused(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.")
+            raise TelegramSearchPaused(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.", until=until)
 
 
 def _save_telegram_wait(owner_id, seconds):
@@ -412,12 +417,10 @@ def _director_morning_results(*, owner_id=PILOT_OWNER):
 
     try:
         if owner_id == PILOT_OWNER:
-            for _ in range(3):
-                partners = ensure_weekly_candidates_for_neona(owner_id,force_prepare=True,morning=True)
-                info = partners.pop("queue",{}) or {}
-                if (not partners.get("ok") or partners.get("complete")
-                        or not info.get("can_continue") or info.get("additional_wait")):
-                    break
+            # One batch only. The worker schedules the next one after a rest.
+            _find_telegram_wait(owner_id, datetime.now(timezone.utc))
+            partners = ensure_weekly_candidates_for_neona(owner_id,force_prepare=True,morning=True)
+            partners.pop("queue", None)
             return {"status":"completed" if partners.get("complete") else "partial",
                     "partners":partners}
         from neonia_selected_source import selected_chat_details
