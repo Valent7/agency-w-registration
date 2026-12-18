@@ -760,13 +760,16 @@ def _parse_json_array(text: str) -> list[dict[str, Any]]:
     return parsed
 
 
-def _partner_story_model(*, diagnostic=False):
+PARTNER_STORY_MODEL = "gpt-5.4-mini"
+
+
+def _partner_story_model():
     """Check availability without submitting content or generating a reply."""
     api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     if not api_key:
         raise StoryDraftError("Подготовка комментариев Неоны не настроена.")
     configured = _secret("TELEGRAM_STORIES_OPENAI_MODEL", "")
-    model = configured or "gpt-5-mini"
+    model = configured or PARTNER_STORY_MODEL
     try:
         response = requests.get(
             "https://api.openai.com/v1/models",
@@ -787,10 +790,8 @@ def _partner_story_model(*, diagnostic=False):
         return model, True
     # Only the pinned version of the same default model. Never change pricing
     # families, explicit model settings, credentials or billing projects.
-    if not configured and "gpt-5-mini-2025-08-07" in models:
-        return "gpt-5-mini-2025-08-07", True
-    if diagnostic and "gpt-5.4-mini" in models:
-        raise StoryDraftError("Модель партнёрского радара недоступна. Модель директора доступна, автоматическое переключение отключено.")
+    if not configured and "gpt-5.4-mini-2026-03-17" in models:
+        return "gpt-5.4-mini-2026-03-17", True
     raise StoryDraftError("Модель комментариев отсутствует в списке доступных моделей OpenAI.")
 
 
@@ -1485,15 +1486,19 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     if pilot_owner:
         st.caption("Неония проверяет ленту в фоне. Кнопка запускает поиск и подготовку комментариев. Отправку выбираете вы.")
     else:
-        st.caption("Кнопка запускает поиск и подготовку ответов через OpenAI. Подготовка может расходовать бюджет. Отправка вручную.")
+        st.caption("Кнопка запускает поиск и подготовку ответов через OpenAI. Подготовка платная. Стоимость зависит от модели и объёма Stories. Отправка вручную.")
     if pilot_owner:
         with st.expander("Диагностика партнёрского радара"):
             if st.button("Проверить доступ к модели без генерации", key="partner_story_model_check"):
                 try:
-                    _, verified = _partner_story_model(diagnostic=True)
+                    selected, verified = _partner_story_model()
                 except StoryDraftError as exc:
                     st.warning(str(exc))
                 else:
+                    if selected in {PARTNER_STORY_MODEL, "gpt-5.4-mini-2026-03-17"}:
+                        st.caption("Партнёрский радар использует GPT-5.4 mini.")
+                    else:
+                        st.caption("В настройках задана другая модель.")
                     if verified:
                         st.success("Модель партнёрского радара есть в списке OpenAI. Генерация не запускалась.")
                     else:

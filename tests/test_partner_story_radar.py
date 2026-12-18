@@ -60,7 +60,7 @@ class PartnerRadarTests(unittest.TestCase):
             mock = patch.object(requests, method)
             setattr(self, method, mock.start())
             self.addCleanup(mock.stop)
-        self.get.return_value = response({"data": [{"id": "gpt-5-mini"}]})
+        self.get.return_value = response({"data": [{"id": "gpt-5.4-mini"}]})
 
     def run_radar(self):
         return self.ui.prepare_telegram_stories_radar(1)
@@ -97,15 +97,15 @@ class PartnerRadarTests(unittest.TestCase):
             self.assertFalse(self.ui._story_rotation_history(1))
 
     def test_lookup_never_generates_or_switches_family(self):
-        self.get.return_value = response({"data": [{"id": "gpt-5.4-mini"}]})
+        self.get.return_value = response({"data": [{"id": "gpt-5.4-nano"}]})
         self.assertTrue(self.run_radar()["draft_error"])
         self.post.assert_not_called()
         self.assertEqual(self.get.call_args.args[0], "https://api.openai.com/v1/models")
         self.assertNotIn("json", self.get.call_args.kwargs)
 
     def test_same_model_snapshot_only_for_default(self):
-        self.get.return_value = response({"data": [{"id": "gpt-5-mini-2025-08-07"}]})
-        self.assertEqual(self.ui._partner_story_model(), ("gpt-5-mini-2025-08-07", True))
+        self.get.return_value = response({"data": [{"id": "gpt-5.4-mini-2026-03-17"}]})
+        self.assertEqual(self.ui._partner_story_model(), ("gpt-5.4-mini-2026-03-17", True))
         self.ui._secret.return_value = "configured"
         with self.assertRaises(self.ui.StoryDraftError):
             self.ui._partner_story_model()
@@ -115,6 +115,16 @@ class PartnerRadarTests(unittest.TestCase):
         self.get.return_value = response({}, 429)
         self.assertTrue(self.run_radar()["draft_error"])
         self.post.assert_not_called()
+
+    def test_restricted_catalog_uses_project_story_model_once(self):
+        self.get.return_value = response({}, 403)
+        self.post.return_value = output('[{"story_index":1,"reply":"fixture"}]')
+        self.ui.fetch_telegram_story_feed.return_value = {"stories": batch()[:1]}
+        result = self.run_radar()
+        self.assertEqual(len(result["recommendations"]), 1)
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.kwargs["json"]["model"], "gpt-5.4-mini")
+        self.assertEqual(self.post.call_args.kwargs["headers"]["Authorization"], "Bearer fixture")
 
     def test_restricted_catalog_preserves_configured_model(self):
         self.get.return_value = response({}, 403)
