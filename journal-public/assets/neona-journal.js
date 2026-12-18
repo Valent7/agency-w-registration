@@ -156,6 +156,26 @@
     @media(max-width:1190px){nav.wj-header .links{order:3;flex:1 0 100%;justify-content:center;gap:8px 16px}nav.wj-header{flex-wrap:wrap;padding:9px 18px;gap:9px}}
     @media(max-width:680px){#wj-host{flex-direction:column;text-align:center;padding:40px 15px;scroll-margin-top:205px}#wj-host .wj-links{justify-content:center}.wj-top .wj-caption{display:none}.wj-top .wj-face{width:49px;height:49px;font-size:19px}.wj-header .brand{gap:7px}.wj-header .brand img{width:44px;height:44px}.wj-header .brand small{font-size:9px}.wj-header .brand b{font-size:16px}.wj-header .links a{font-size:12px}.wj-header .links .btn{padding:5px 10px}}
     `;
+    style.textContent+=`
+    .wj-top button.wj-caption{cursor:pointer;background:transparent;color:inherit;text-align:left;font:inherit;border:0;padding:0;max-width:145px;overflow-wrap:anywhere}
+    .wj-top .wj-avatar{display:flex;position:relative;text-decoration:none}
+    .wj-plus{position:absolute;bottom:-1px;right:-2px;border-radius:50%;width:23px;height:23px;color:#0b1c2b;background:#ffda8a;display:grid;place-items:center;font:700 19px/1 system-ui;box-shadow:0 0 0 2px #091c30}
+    #wj-host a.wj-portrait{display:flex;text-decoration:none;flex:none}
+    #wj-host .wj-portrait .wj-face{display:flex;flex-direction:column;justify-content:center;gap:18px;background:radial-gradient(ellipse at 50% 33%,#20405e,#08172a);transition:box-shadow .2s}
+    #wj-host .wj-portrait:hover .wj-face{box-shadow:0 0 0 7px #061325,0 0 0 8px #dbb66a,0 0 35px #dbb66a35}
+    .wj-camera{position:relative;width:49px;height:34px;border:2px solid currentColor;border-radius:7px;display:grid;place-items:center}
+    .wj-camera:before,.wj-camera:after{content:'';border:2px solid currentColor}
+    .wj-camera:before{position:absolute;top:-9px;width:20px;height:6px;border-bottom:0;border-radius:5px 5px 0 0}
+    .wj-camera:after{width:15px;height:15px;border-radius:50%}
+    .wj-upload-label{font:600 16px system-ui}
+    #wj-host .wj-tools{margin:16px 0 4px;color:#c1d0df;font:14px/1.5 system-ui}
+    #wj-host .wj-tools summary{cursor:pointer;color:#ecd194}
+    #wj-host .wj-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+    #wj-host a.wj-tool{font:600 14px/1.4 system-ui;text-decoration:none;border:1px solid #b5985a;border-radius:24px;padding:11px 15px}
+    #wj-host a.wj-tool:hover{background:#ffde9a;color:#061325}
+    #wj-host .wj-tools small{font-size:13px}
+    @media(max-width:680px){#wj-host .wj-actions{justify-content:center}.wj-top button.wj-caption{display:none}}
+    `;
     document.head.append(style);
     function face(large){
       const f=node('span','wj-face');
@@ -166,20 +186,52 @@
       return f;
     }
     const bar=nav||header;bar.classList.add('wj-header');
-    const top=node('button','wj-top'),caption=node('span','wj-caption');
+    // The URL selects a tool, never the identity that may write the card.
+    function edit(part,label,cls){
+      const link=node('a',cls||'wj-tool',label);
+      const url=new URL('https://agency-w-web.onrender.com/');
+      url.searchParams.set('journal_card',part);
+      if(referralCode())url.searchParams.set('invitation',referralCode());
+      link.href=url.href;link.rel='noopener noreferrer nofollow';link.target='_blank';
+      link.title='Открыть свой редактор в кабинете Агентства W';
+      return link;
+    }
+    const group=node('div','wj-top'),top=node('button','wj-caption'),avatar=edit('photo','','wj-avatar');
     top.type='button';top.setAttribute('aria-label','Вас приглашает '+name+'. Познакомиться');
-    caption.append(node('small','','Вас приглашает'),name);top.append(caption,face(false));bar.append(top);
+    top.append(node('small','','Вас приглашает'),name);
+    avatar.setAttribute('aria-label','Загрузить фото в мою визитку');
+    avatar.append(face(false),node('span','wj-plus',card.photo?'✎':'+'));
+    group.append(top,avatar);bar.append(group);
     const host=node('section'),info=node('div','wj-info');
     host.id='wj-host';host.tabIndex=-1;host.setAttribute('aria-label','Знакомство с '+name);
-    if(card.photo)host.append(face(true));
-    info.append(node('span','wj-label','Давайте познакомимся'),node('h2','',name));
-    if(card.story||card.media)info.append(node('span','wj-label','Почему я здесь'));
-    info.append(node('p','',card.story||'Выберите удобное время для личного разговора о том, какие задачи вам хочется передать помощнику.'));
-    if(card.media&&card.media.startsWith('https://')){
-      const media=node(card.kind==='video'?'video':'audio');media.controls=true;media.preload='none';media.playsInline=true;
-      media.onerror=()=>media.replaceWith(node('p','','Запись недоступна. Обновите страницу или выберите время встречи.'));
-      media.src=card.media;info.append(media);
+    const portrait=edit('photo','','wj-portrait');
+    portrait.setAttribute('aria-label',card.photo?'Заменить своё фото':'Загрузить фото');
+    const oval=face(true);
+    if(!card.photo){
+      oval.replaceChildren(node('span','wj-camera',''),node('span','wj-upload-label','Загрузить фото'));
     }
+    portrait.append(oval);
+    host.append(portrait);
+    info.append(node('span','wj-label','Давайте познакомимся'),node('h2','',name));
+    info.append(node('span','wj-label','Почему я здесь'));
+    if(card.story)info.append(node('p','',card.story));
+    function player(src,kind){
+      if(!src||!src.startsWith('https://'))return;
+      const media=node(kind==='video'?'video':'audio');
+      media.controls=true;media.preload='none';media.playsInline=true;
+      media.setAttribute('aria-label',kind==='video'?'Видеообращение':'Аудиообращение');
+      media.onerror=()=>media.replaceWith(node('p','','Запись недоступна. Обновите страницу или выберите время встречи.'));
+      media.src=src;info.append(media);
+    }
+    player(card.media,card.kind);player(card.video,'video');
+    const controls=node('details','wj-tools');
+    controls.open=!card.display_name;
+    controls.append(node('summary','','Моя визитка'));
+    const actions=node('div','wj-actions');
+    actions.append(edit('story','Рассказать о себе'),edit('audio','Загрузить аудио'),edit('video','Загрузить видео'));
+    controls.append(actions,node('small','','Редактор откроется в новом окне. Изменить можно только свою визитку.'));
+    info.append(controls);
+    if(!card.story&&!card.media&&!card.video)info.append(node('p','','На личной встрече обсудим, какие дела вы хотели бы передать помощнику.'));
     const links=node('div','wj-links');
     function contact(text,href){const a=node('a','',text);a.href=href;a.target='_blank';a.rel='noopener noreferrer';links.append(a)}
     if(card.tg)contact('Telegram','https://t.me/'+encodeURIComponent(card.tg));

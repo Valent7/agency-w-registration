@@ -120,7 +120,7 @@
   if (/^\/privacy(?:\.html)?$/.test(location.pathname) || document.getElementById("agency-w-neona-loader")) return;
   var script = document.createElement("script");
   script.id = "agency-w-neona-loader";
-  script.src = "/assets/neona-journal.js?v=card1";
+  script.src = "/assets/neona-journal.js?v=card2";
   script.async = true;
   document.head.appendChild(script);
 }());
