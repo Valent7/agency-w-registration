@@ -111,7 +111,26 @@ dialog h2{font-size:35px}
 @keyframes star-drift{to{background-position:75px 97px,160px 132px}}
 @keyframes tick-hand{to{transform:rotate(375deg)}}
 @media(prefers-reduced-motion:reduce){#cosmic-intro{display:none}}
-</style></head><body>
+</style><style>
+.life{position:relative;isolation:isolate;background:#061325;color:#fff9ed;border-bottom:1px solid #a68b563d}
+.life-photo{position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#04101ef2 0%,#041425d9 26%,#04142596 47%,transparent 66%),linear-gradient(0deg,#061325ad,transparent 25%),url('assets/terrace-w.webp') right center/cover no-repeat}
+.life-copy{margin:auto;max-width:1530px;padding:clamp(44px,5vw,86px) 6%;font-size:clamp(17px,1.35vw,22px);line-height:1.55}
+.life-copy>*{max-width:min(48vw,615px)}
+.life-copy h2{color:#ffdc94;font:normal clamp(48px,4.7vw,74px)/1.07 Georgia,serif;letter-spacing:-.035em;margin:0 0 25px;text-wrap:balance}
+.life-copy p{margin:0 0 18px;text-wrap:pretty}
+.life-copy .life-question{font:normal clamp(23px,2vw,32px)/1.25 Georgia,serif;margin:23px 0}
+.life-copy .life-now{color:#f5ce85;font:600 14px/1.5 system-ui,sans-serif;letter-spacing:.14em;margin-bottom:16px}
+.life-cta{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-align:center;padding:16px 27px;background:linear-gradient(110deg,#ffe2a5,#edbf68);color:#07192d;font:700 17px/1.35 system-ui,sans-serif;border:0;border-radius:32px;text-decoration:none}
+.life-cta:hover{background:#ffdf9a;color:#061325}
+.life-cta:focus-visible{outline:3px solid white;outline-offset:4px}
+#life-balance{padding:42px 20px 56px;text-align:center;background:linear-gradient(140deg,#102e43,#071628);scroll-margin-top:120px}
+#life-balance h2{font:normal clamp(28px,3vw,42px)/1.2 Georgia,serif;margin:0}
+#life-balance p{max-width:610px;margin:12px auto 24px}
+#life-clock{display:block;color:#ffda8b;font:400 clamp(46px,10vw,90px)/1.2 system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.035em;margin:5px auto 10px}
+@media(min-width:1001px) and (max-width:1150px){.life-photo{background-size:100% 100%,100% 100%,auto 100%;background-position:center,center,right center}.life-copy{padding:36px 4%;font-size:16px}.life-copy h2{font-size:42px}.life-copy .life-question{font-size:22px}}
+@media(max-width:1000px){.life-photo{position:relative;height:min(67vw,390px);background:linear-gradient(0deg,#061325,transparent 29%),url('assets/terrace-w.webp') right 38%/cover no-repeat}.life-copy{padding:0 6% 40px;margin-top:-12px}.life-copy>*{max-width:100%}.life-copy h2{font-size:clamp(35px,8.5vw,50px);margin-bottom:20px}.life-copy .life-now{letter-spacing:.09em;font-size:13px}.life-cta{font-size:16px;padding:15px 20px}#life-balance{scroll-margin-top:155px}}
+</style>
+</head><body>
 <div id="cosmic-intro" role="dialog" aria-label="Космическая заставка журнала Время жить" aria-modal="true">
 <div class="cosmic-stars" aria-hidden="true"></div><div class="cosmic-glow" aria-hidden="true"></div>
 <div class="cosmic-center" aria-hidden="true"><video id="w-original-clock" class="cosmic-video" src="assets/clock-audible.mp4" playsinline preload="auto" aria-label="Оригинальные золотые часы Агентства W с тиканьем"></video><div class="cosmic-intro-caption">Мы возвращаем человеку время.</div></div>
@@ -120,7 +139,51 @@ dialog h2{font-size:35px}
 
 </div>
 <header><nav><a class="brand" href="#top"><img src="data:image/webp;base64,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" alt="Золотой логотип Агентства W"><span><b>ВРЕМЯ ЖИТЬ</b><small>ЖУРНАЛ АГЕНТСТВА W</small></span></a><div class="links"><a href="#idea">Идея</a><a href="#possibilities">Возможности</a><a href="#journal">Журнал</a><a href="#news">Новости</a><a href="#team">ИИ-команда</a><a class="btn" href="https://agency-w-time.onrender.com/" target="_blank" rel="noopener">Калькулятор ↗</a></div></nav></header>
-<main id="top"><div class="wrap hero" id="welcome">
+<main id="top"><section class="life" aria-labelledby="life-title">
+<div class="life-photo" aria-hidden="true"></div>
+<div class="life-copy">
+<h2 id="life-title">Я хочу успеть пожить…</h2>
+<p>Увидеть мир.<br>Насладиться общением с близкими.<br>Осуществить свои мечты.<br>Заниматься тем, что приносит удовольствие.</p>
+<p>И всё это — пока есть здоровье, силы, желания и люди, с которыми хочется разделить своё счастье.</p>
+<p class="life-question">Неужели для этого нужно ждать, когда закончатся все дела?</p>
+<p class="life-now">ВРЕМЯ ЖИТЬ — СЕЙЧАС.</p>
+<a class="life-cta" id="life-start" href="https://agency-w-time.onrender.com/" aria-controls="life-balance" aria-expanded="false">Да, я тоже хочу так жить</a>
+</div></section>
+<section id="life-balance" hidden aria-labelledby="life-left">
+<h2 id="life-left" tabindex="-1">До полуночи по вашему времени осталось</h2>
+<time id="life-clock" role="timer" aria-live="off"></time>
+<p>Сколько часов в месяц у вас уходит на переписку, поиск информации и организацию встреч? Посчитайте, какую часть этой работы можно поручить цифровым помощникам Агентства W.</p>
+<a class="life-cta" href="https://agency-w-time.onrender.com/">Рассчитать, сколько времени я могу вернуть</a>
+</section>
+<script>
+(() => {
+ const start=document.getElementById('life-start'), panel=document.getElementById('life-balance'), clock=document.getElementById('life-clock');
+ let tick;
+ function refresh(){
+  clearTimeout(tick);
+  if(panel.hidden||document.hidden)return;
+  // Recalculate from the next local midnight after sleep or a daylight-saving change.
+  const now=new Date(),end=new Date(now);
+  end.setHours(24,0,0,0);
+  const seconds=Math.ceil((end-now)/1000);
+  clock.dateTime='PT'+seconds+'S';
+  clock.textContent=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+  tick=setTimeout(refresh,1000-now.getMilliseconds());
+ }
+ start.addEventListener('click',event=>{
+  if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  event.preventDefault();
+  panel.hidden=false;
+  start.setAttribute('aria-expanded','true');
+  refresh();
+  document.getElementById('life-left').focus({preventScroll:true});
+  panel.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+ });
+ document.addEventListener('visibilitychange',refresh);
+ window.addEventListener('pageshow',refresh);
+})();
+</script>
+<div class="wrap hero" id="welcome">
 <div class="hero-copy">
 <span class="eyebrow">АГЕНТСТВО W · ИНФОРМАЦИОННЫЙ ЖУРНАЛ</span>
 <h1>Время <em>жить.</em></h1>
