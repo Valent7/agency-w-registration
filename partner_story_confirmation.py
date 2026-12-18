@@ -44,6 +44,7 @@ def check_workspace(owner, contact, story):
         for item in workspace.get("story_rotation_history", []) if isinstance(item, dict)
     ):
         raise ConfirmationProblem("Контакт или Story исключены. Настройки не изменены.")
+    return workspace
 
 
 async def verify(client, owner, contact, story, text, since, username=""):

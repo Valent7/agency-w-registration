@@ -32,7 +32,7 @@ class PartnerRadarTests(unittest.TestCase):
         names = ("streamlit cryptography.fernet PIL imageio_ffmpeg telethon telethon.errors "
                  "telethon.sessions telethon.tl.functions.stories neonia_delegation_policy "
                  "neona_telegram_dialogs workspace_persistence telegram_scout_worker "
-                 "neona_story_finance neonia_pilot_daily telethon.tl.types "
+                 "neona_story_finance neonia_pilot_daily telethon.tl.types telethon.tl.functions.messages "
                  "neona_story_quality").split()
         mocks = {name: MagicMock() for name in names}
         mocks["telethon.errors"].FloodWaitError = RuntimeError
@@ -40,7 +40,7 @@ class PartnerRadarTests(unittest.TestCase):
         modules = patch.dict(sys.modules, mocks)
         modules.start()
         self.addCleanup(modules.stop)
-        for name in ("telegram_stories_ui", "neona_story_drafts"):
+        for name in ("telegram_stories_ui", "neona_story_drafts", "neona_story_delivery"):
             path = Path(__file__).resolve().parents[1] / (name + ".py")
             spec = importlib.util.spec_from_file_location(name, path)
             module = importlib.util.module_from_spec(spec)
@@ -146,6 +146,7 @@ class PartnerRadarTests(unittest.TestCase):
     def test_pending_ui_preserves_edits_and_skips_expired_and_dismissed(self):
         ui = self.ui
         ui.st.button.return_value = False
+        ui.st.form_submit_button.return_value = False
         ui.st.columns.side_effect = lambda shape: [MagicMock() for _ in range(
             shape if isinstance(shape, int) else len(shape))]
         ui._render_recent_story_reply_history = MagicMock()

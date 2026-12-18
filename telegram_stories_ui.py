@@ -2,8 +2,7 @@ from __future__ import annotations
 
 """Agency W — test radar for Telegram Stories.
 
-This module only READS the current owner's active Telegram Stories feed and
-prepares warm reply suggestions. It does not send reactions or messages.
+Feed reads and drafts never send. Only an explicit per-card submit may reply.
 """
 
 import asyncio
@@ -373,6 +372,7 @@ def _append_story_rotation_event(
                 "story_id": story_id,
                 "name": str(item.get("name") or "").strip(),
                 "action": action,
+                **({"draft_reply": str(item["reply"])[:3000]} if action == "shown" and item.get("reply") else {}),
                 "at": datetime.now(UTC).isoformat(),
             }
         )
@@ -525,6 +525,8 @@ async def fetch_telegram_story_feed(
     max_pages: int = 100,
     start_state: str | None = None,
     dedicated_session: str | None = None,
+    partner_card: bool = False,
+    restore_pairs: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Берёт следующую партию НОВЫХ активных Stories из всей Telegram-ленты."""
     session_string = dedicated_session or _load_session(int(owner_id))
@@ -539,6 +541,8 @@ async def fetch_telegram_story_feed(
         if not await client.is_user_authorized():
             raise TelegramStoriesError("Telegram-сессия больше не авторизована")
 
+        if partner_card and (await client.get_me()).id != owner_id:
+            raise TelegramStoriesError("Проверьте аккаунт Telegram.")
         # Telegram возвращает Stories страницами. Первая версия радара
         # читала только начальную страницу (обычно около 10 авторов), поэтому
         # он снова и снова видел верхушку ленты. Теперь дочитываем все страницы
@@ -614,6 +618,8 @@ async def fetch_telegram_story_feed(
                 sid = getattr(story, "id", None)
                 if sid is None:
                     continue
+                if restore_pairs is not None and (uid, int(sid)) not in restore_pairs:
+                    continue
                 expire_at = _story_expire_date(story)
                 if (
                     expire_at is not None
@@ -669,7 +675,9 @@ async def fetch_telegram_story_feed(
             else:
                 (
                     preview_b64, preview_mime, media_kind, video_frames, audio_transcript,
-                ) = await _download_story_preview(client, story)
+                ) = await _download_story_preview(
+                    client, story, **({"transcribe": lambda path: ""} if restore_pairs is not None else {})
+                )
             username = str(
                 getattr(user, "username", "") or ""
             ).strip()
@@ -687,6 +695,8 @@ async def fetch_telegram_story_feed(
                         getattr(user, "first_name", "") or ""
                     ).strip(),
                     "username": username,
+                    **({"_peer_hash": getattr(user, "access_hash", None)}
+                       if partner_card and not getattr(user, "min", False) else {}),
                     "story_id": sid,
                     "story_url": story_url,
                     "caption": caption[:1500], "media_only": media_only,
@@ -1056,6 +1066,7 @@ def _register_story_reply_for_neona(
     *,
     receipt: dict[str, Any] | None = None,
     manual_text: str | None = None,
+    partner_receipt: dict[str, Any] | None = None,
 ) -> None:
     """Подключает диалог только после подтверждения Telegram."""
     contact_id = int(item.get("telegram_id") or 0)
@@ -1074,10 +1085,16 @@ def _register_story_reply_for_neona(
         from neona_telegram_dialogs import _dialog_state, load_config, register_confirmed_telegram_touch
         check_workspace(owner_id, contact_id, story_id)
         check_state(_dialog_state(load_config(), owner_id, contact_id), contact_id, story_id)
-        story_reply_message_id, sent_at = _run(
-            _confirmed_story_reply_cursor(owner_id, contact_id, story_id, draft_text, story_date,
-                                          str(item.get("username") or ""))
-        )
+        if partner_receipt is not None:
+            if (partner_receipt["recipient"], partner_receipt["story_id"]) != (contact_id, story_id):
+                raise ConfirmationProblem("Квитанция относится к другой сторис.")
+            story_reply_message_id = int(partner_receipt["message_id"])
+            sent_at = partner_receipt["sent_at"]
+        else:
+            story_reply_message_id, sent_at = _run(
+                _confirmed_story_reply_cursor(owner_id, contact_id, story_id, draft_text, story_date,
+                                              str(item.get("username") or ""))
+            )
 
         def protect(state):
             check_workspace(owner_id, contact_id, story_id)
@@ -1165,7 +1182,7 @@ def _confirm_manual_story(owner_id, item, text):
     try:
         _register_story_reply_for_neona(owner_id, item, manual_text=text)
     except ConfirmationProblem as exc:
-        st.warning(str(exc) + " Повторно отправлять ответ не нужно.")
+        st.warning(str(exc) + " Эта проверка ничего не отправляет. Если уже ответили, не отправляйте повторно.")
     except (TelegramSearchPaused, FloodWaitError):
         st.warning((telegram_pause_notice(owner_id) or "Telegram приостановил проверку.")
                    + " Повторно отправлять ответ не нужно.")
@@ -1403,7 +1420,7 @@ def prepare_telegram_stories_radar(
                 owner_id,
                 limit=STORY_ANALYSIS_BATCH,
                 excluded_story_keys=excluded_keys,
-                excluded_author_ids=cooldown_authors,
+                excluded_author_ids=cooldown_authors, partner_card=True,
                 **({"public_captions_only": True} if expanded else {}),
             )
         )
@@ -1509,6 +1526,119 @@ def prepare_telegram_stories_radar(
     }
 
 
+def _restore_partner_cards(owner_id, state_key):
+    from neonia_pilot_daily import _find_telegram_wait, _save_telegram_wait, morning_access, TelegramSearchPaused
+    choices = recent_choices(
+        _story_rotation_history(owner_id),
+        st.session_state.get(f"neona_first_message_sent_log_{owner_id}") or [], datetime.now(UTC),
+    )[:DAILY_STORY_TARGET]
+    if not choices or not st.button("Вернуть последние сторис", key=f"restore_stories_{owner_id}",
+                                    help="Загрузить ещё доступные сторис из истории за сутки без оплаты ИИ."):
+        return
+    pairs = {(row["telegram_id"], row["story_id"]): row for row in choices}
+    try:
+        if not morning_access(owner_id):
+            st.warning("Для этого кабинета восстановление недоступно.")
+            return
+        _find_telegram_wait(owner_id, datetime.now(UTC))
+        with st.spinner("Проверяю, какие из последних сторис ещё доступны…"):
+            feed = _run(fetch_telegram_story_feed(owner_id, partner_card=True,
+                restore_pairs=set(pairs), public_captions_only=read_owner_policy(owner_id) is not None))
+    except TelegramSearchPaused as exc:
+        st.warning(str(exc))
+        return
+    except FloodWaitError as exc:
+        _save_telegram_wait(owner_id, exc.seconds)
+        st.warning(f"Пауза Telegram на {exc.seconds} сек.")
+        return
+    except Exception:
+        st.warning("Не удалось загрузить сторис. Проверьте подключение Telegram.")
+        return
+    cards = {}
+    for item in feed["stories"]:
+        pair = item["telegram_id"], item["story_id"]
+        if pair in pairs:
+            cards[pair] = dict(item, reply=pairs[pair].get("draft_reply", ""))
+    if not cards:
+        st.info("В ленте уже нет этих сторис. Можно найти новые.")
+        return
+    st.session_state[state_key] = {**feed, "restored": True,
+        "recommendations": [cards[pair] for pair in pairs if pair in cards]}
+    st.rerun()
+
+
+def _offer_missing_drafts(owner_id, cards):
+    def key(item):
+        return f"telegram_story_reply_{owner_id}_{item['telegram_id']}_{item['story_id']}"
+    missing = [item for item in cards if not st.session_state.get(key(item), item.get("reply", "")).strip()]
+    if not missing:
+        return
+    st.caption("В старых подборках тексты не сохранялись. Вставьте свой ответ или закажите новый текст.")
+    if read_owner_policy(owner_id) is not None or not st.button(
+        "Подготовить недостающие комментарии (платно)", key=f"redraft_{owner_id}"):
+        return
+    try:
+        drafts = _analyze_story_feed(missing)
+        for draft in drafts:
+            st.session_state[key(draft)] = draft["reply"]
+            for row in _story_rotation_history(owner_id):
+                if isinstance(row, dict) and row.get("action") == "shown" and key(row) == key(draft):
+                    row["draft_reply"] = draft["reply"]
+        if drafts:
+            persist_workspace_if_changed(owner_id, force=True)
+        st.info(f"Подготовлено текстов — {len(drafts)} из {len(missing)}. Остальные можно написать вручную.")
+    except Exception:
+        st.warning("Не удалось завершить подготовку или сохранение. Проверьте тексты в карточках.")
+
+
+def _partner_card(owner_id, item, reply_key, stored):
+    from zoneinfo import ZoneInfo
+    from neona_story_delivery import DeliveryUncertain, reply_state, send_partner_reply
+    from neonia_pilot_daily import TelegramSearchPaused
+    row = reply_state(owner_id, item, stored or {})
+    if row and row.get("status") == "Выполнено" and (row.get("result") or {}).get("message_id"):
+        st.success("Telegram подтвердил отправку. Повтор отключён.")
+        return
+    if row:
+        st.warning("В журнале есть попытка отправки. Проверьте в Telegram, был ли доставлен ответ.")
+    expires = _parse_iso_datetime(item.get("expire_date"))
+    if expires:
+        stamp = expires.astimezone(ZoneInfo("Europe/Berlin"))
+        st.caption(f"Сторис доступна до {stamp:%d.%m %H:%M} по Берлину, если автор её не удалит.")
+    with st.form(reply_key + "_actions", enter_to_submit=False):
+        text = st.text_area("Ответ на сторис", key=reply_key, height=120, max_chars=3000,
+                            label_visibility="collapsed")
+        send = st.form_submit_button("Отправить ответ на сторис", type="primary",
+            disabled=stored is None or bool(row), use_container_width=True)
+        st.caption("Если уже ответили в приложении Telegram, вставьте точный текст выше и нажмите только проверку.")
+        verify_only = st.form_submit_button("Проверить уже отправленный ответ", use_container_width=True)
+    if verify_only:
+        _confirm_manual_story(owner_id, item, text)
+        return
+    if not send or stored is None or row:
+        return
+    try:
+        with st.spinner("Проверяю сторис и отправляю один ответ…"):
+            receipt = _run(send_partner_reply(owner_id, item, text, _load_session(owner_id), _api_credentials()))
+    except (ConfirmationProblem, TelegramSearchPaused) as exc:
+        st.warning(f"{exc} Новый ответ не отправлен.")
+    except FloodWaitError as exc:
+        st.warning(f"Telegram приостановил проверку на {exc.seconds} сек. Отправка не начиналась.")
+    except DeliveryUncertain:
+        st.warning("Отправка не подтверждена. Проверьте Telegram. Повтор из кабинета заблокирован.")
+    except Exception as exc:
+        print(f"[PartnerStory] preflight={type(exc).__name__}", flush=True)
+        st.error("Проверка не завершена. Отправка не начиналась. Проверьте подключение Telegram.")
+    else:
+        st.session_state[f"telegram_story_registered_{owner_id}_{item['telegram_id']}_{item['story_id']}"] = True
+        try:
+            _register_story_reply_for_neona(owner_id, item, partner_receipt=receipt, manual_text=text.strip())
+        except Exception:
+            st.warning("Ответ отправлен. Подключение Неоны не подтверждено. Повторно не отправляйте.")
+        else:
+            st.rerun()
+
+
 def render_telegram_stories_radar(owner_id: int) -> None:
     owner_id = int(owner_id)
     state_key = f"telegram_stories_radar_{owner_id}"
@@ -1520,7 +1650,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     if pilot_owner:
         st.caption("Неония проверяет ленту в фоне. Кнопка запускает поиск и подготовку комментариев. Отправку выбираете вы.")
     else:
-        st.caption("Кнопка запускает поиск и подготовку ответов через OpenAI. Подготовка платная. Стоимость зависит от модели и объёма Stories. Отправка вручную.")
+        st.caption("Кнопка запускает поиск и подготовку ответов через OpenAI. Подготовка платная. Стоимость зависит от модели и объёма Stories.")
     if pilot_owner:
         with st.expander("Диагностика партнёрского радара"):
             if st.button("Проверить доступ к модели без генерации", key="partner_story_model_check"):
@@ -1575,18 +1705,11 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             st.error(f"Не удалось загрузить сохранённую подборку Stories. Тип ошибки: {type(exc).__name__}.")
             return
     else:
-        st.caption(
-            "Неона идёт дальше по всей доступной Telegram-ленте, пропускает уже просмотренные Stories "
-            "и недавних авторов, которым уже предлагался ответ, пока не соберёт 5 новых людей. "
-            "Верхние Stories больше не должны зацикливать радар."
-        )
-        st.info(
-            "В Telegram ответ на Story — это личное сообщение автору, а не публичный комментарий. "
-            "На этапе теста Неона только предлагает текст, ничего сама не отправляет."
-        )
-
-    if not pilot_owner:
+        st.info("Проверьте текст под каждой сторис и нажмите «Отправить ответ на сторис». "
+                "Автор получит личный ответ в Telegram. Неона сможет продолжить диалог после его ответа.")
         _render_manual_history(owner_id)
+        if not isinstance(result, dict) or not result.get("recommendations"):
+            _restore_partner_cards(owner_id, state_key)
         cols = st.columns([2.2, 1])
         with cols[0]:
             if st.button(
@@ -1693,6 +1816,17 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             st.info("Пока нет актуальных Stories для ответа.")
             return
 
+        if result.get("restored"):
+            _offer_missing_drafts(owner_id, recommendations)
+        if result.get("recommendations") and not recommendations:
+            st.info("В этой подборке больше нет доступных сторис. Можно найти новые.")
+        from neona_story_delivery import stored_replies
+        try:
+            stored = stored_replies(owner_id, recommendations + previous + pending)
+        except Exception:
+            stored = None
+            st.warning("Не удалось проверить журнал отправки. Обновите страницу перед отправкой.")
+
     for item in recommendations + previous + pending:
         if previous and item is previous[0]:
             st.markdown("#### Из прошлой подборки")
@@ -1778,13 +1912,6 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 st.markdown("**Ответ Неоны:**")
             if reply_key not in st.session_state:
                 st.session_state[reply_key] = str(item.get("reply") or "")
-            st.text_area(
-                "Ответ на Story",
-                key=reply_key,
-                height=110,
-                label_visibility="collapsed",
-            )
-
             registered_key = (
                 f"telegram_story_registered_{owner_id}_{contact_id}_{story_id}"
             )
@@ -1805,21 +1932,9 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                     st.session_state[registered_key] = True
 
             if st.session_state.get(registered_key):
-                st.success("Ответ на эту Story уже зарегистрирован. Повторно отправлять его не нужно.")
+                st.success("Telegram подтвердил ответ на эту сторис. Повторная отправка отключена.")
             else:
-                st.caption(
-                    "Кнопка только проверяет уже отправленный ответ на эту Story. "
-                    "Если вы меняли текст в Telegram, вставьте сюда отправленный вариант. "
-                    "Если уже ответили, повторно не отправляйте."
-                )
-                if st.button(
-                    "Подтвердить ответ, отправленный в Telegram",
-                    disabled=not st.session_state[reply_key].strip(),
-                    key=f"telegram_story_sent_{owner_id}_{contact_id}_{story_id}",
-                    type="primary",
-                    use_container_width=True,
-                ):
-                    _confirm_manual_story(owner_id, item, st.session_state[reply_key])
+                _partner_card(owner_id, item, reply_key, stored)
 
     if not pilot_owner:
         st.caption("Неона продолжает общение после подтверждённого ответа на Story.")
