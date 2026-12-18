@@ -34,4 +34,7 @@ def public_fields(row: dict[str, Any], url: str, secret: str) -> dict[str, str]:
     if path:
         card["media"] = signed_url(url,secret,path)
         card["kind"] = "video" if path.endswith((".mp4",".webm")) else "audio"
+    # Keep the original media field for older published cards.
+    if row.get("video_path"):
+        card["video"] = signed_url(url, secret, row["video_path"])
     return card
