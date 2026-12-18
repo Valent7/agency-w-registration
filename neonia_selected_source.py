@@ -464,7 +464,8 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
         try:
             authors, count = await asyncio.wait_for(_read_active_group_authors(
                 session, api_id, api_hash, group, excluded, desired=60,
-                message_limit=180, public_only=True, bio_limit=3 if followup else 0), timeout=min(20,deadline-asyncio.get_running_loop().time()))
+                message_limit=180, public_only=True, bio_limit=3 if followup else 0,
+                review_public=bool(commercial)), timeout=min(20,deadline-asyncio.get_running_loop().time()))
         except FloodWaitError as exc:
             if pool is None:
                 raise
@@ -499,11 +500,8 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             records = author.get("professional_messages") or []
             from vk_scout import vk_excluded_profession
             if commercial:
-                from neonia_intent import analyze
-                if any(fingerprints[_normalized(m["text"])] > 3 for m in records):
-                    decisions["duplicate_spam"] += 1
-                    continue
-                card, decision = analyze(author,group,commercial)
+                from neonia_intent import review_author
+                card, decision = review_author(author, group, commercial, fingerprints, _normalized)
                 decisions[decision] += 1
                 if not card:
                     rejected["risk_or_competitor" if decision=="risk_or_provider" else "no_attributed_activity"] += 1
@@ -590,7 +588,12 @@ def _next_public_groups(remaining, scores, now, last_deadline):
         last = score.get("last") or {}
         if last.get("paused") or last.get("failed"):
             return 2
-        return 0 if score.get("found", 0) > 0 else 1
+        if score.get("found", 0) > 0:
+            return 0
+        # Promote primary topics within the same finite daily queue.
+        if group.get("topic") in ("МЛМ", "Лидеры команд", "Обучение партнёров"):
+            return 0.5
+        return 1
     return sorted(remaining, key=tier)[:1 if recovering else 2]
 
 
@@ -697,6 +700,11 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
             summary += f" Осталось групп — {left}. Добор продолжится автоматически."
         elif len(cards) < desired_count:
             summary += " Доступные источники исчерпаны. Ожидаем новые группы или ручной поиск свежих публикаций."
+        if stats.get("additional_authors") and not cards:
+            decisions = stats.get("decisions", {})
+            summary += (f" Без подтверждения своего дела — {decisions.get('no_owned_action', 0)},"
+                        f" повторы — {decisions.get('duplicate_spam', 0)},"
+                        f" вакансии — {decisions.get('hiring', 0)}.")
         report = {"ok":True,"source_mode":"chats","source_chat_id":int(chat_id),
                   "source_signature":source_signature("chats",int(chat_id)),
                   "candidate_ids":[c["telegram_id"] for c in cards],"message":summary,

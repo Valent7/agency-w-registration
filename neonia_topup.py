@@ -180,7 +180,9 @@ def director_recovery(now=None):
     def check():
         report = _director_morning_results(owner_id=PILOT_OWNER)
         partners = report.get("partners",{})
-        saved = set(read_batch().get("candidate_ids",[]))
+        refreshed = read_batch()
+        diagnostic = refreshed.get("last_selected_search") or {}
+        saved = set(refreshed.get("candidate_ids",[]))
         count = len(saved)
         if saved:
             state,version = db._workspace_state(PILOT_OWNER)
@@ -189,6 +191,8 @@ def director_recovery(now=None):
             count = len(saved & {c.get("telegram_id") for c in state.get("candidates",[]) if c.get("business_evidence")})
         return {"status":"completed" if count>=goal else "partial",
                 "before":len(ids),"count":count,"attempted":True,
+                "advanced":bool(diagnostic.get("at") and diagnostic.get("at") != last.get("at")),
+                "remaining":diagnostic.get("remaining_groups"),
                 "ok":bool(partners.get("ok")),"reason":partners.get("message","")[:600]}
     for retry in range(2):
         result = _channel("telegram_recovery",check,day,owner_id=PILOT_OWNER,
@@ -196,7 +200,9 @@ def director_recovery(now=None):
         if not result.get("reused") or result.get("ok"):
             break
     if not result.get("reused"):
-        print(f"[TelegramRecovery] status={result.get('status')} count={result.get('count')}",flush=True)
+        print(f"[TelegramRecovery] status={result.get('status')} count={result.get('count')} "
+              f"ok={result.get('ok')} advanced={result.get('advanced')} "
+              f"remaining={result.get('remaining')}",flush=True)
 
 
 def director_ready(now):

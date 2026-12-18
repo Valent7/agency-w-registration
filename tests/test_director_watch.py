@@ -146,3 +146,11 @@ class Watch(unittest.TestCase):
         self.assertIsNone(self.db._sb_patch.call_args.args[2]["result"]["next_msk"])
         self.assertEqual(self.pilot._channel.call_args.kwargs["slot"], "one")
         self.assertEqual(self.pilot._channel.call_args.args[0], "manual_topup")
+
+    def test_saved_progress_is_verified_after_recovery(self):
+        self.db._sb_get.side_effect = [
+            [{"batch":{"last_selected_search":{"at":"a","remaining_groups":7}}}],
+            [{"batch":{"last_selected_search":{"at":"b","remaining_groups":5}}}]]
+        with patch("builtins.print") as log:
+            self.watch.director_recovery(self.now)
+        self.assertIn("advanced=True remaining=5", log.call_args.args[0])

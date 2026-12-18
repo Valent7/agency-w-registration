@@ -21,31 +21,36 @@ def receipts(storage, owner, now):
         "order": "created_at.desc", "limit": 100,
     })
     for row in recent:
-        data = row.get("result") or {}
-        if row["task_kind"] == STORY:
-            if row["status"] != "Выполнено":
+        # A partial receipt must neither authorize a reply nor block the
+        # remaining confirmed handoffs. Never log the payload or peer.
+        try:
+            data = row.get("result") or {}
+            if row["task_kind"] == STORY:
+                if row["status"] != "Выполнено":
+                    continue
+                peer, story = int(data["recipient"]), int(data["story_id"])
+                if story <= 0 or row["id"] != key(f"agency-w:story-reply:{owner}:{peer}:{story}"):
+                    continue
+            elif row["task_kind"] == ACTION and data.get("action") == "send":
+                peer, story = int(data["contact_id"]), 0
+                if row["id"] != key(f"agency-w:neona:{owner}:{peer}:send:"):
+                    continue
+                editor = key(f"agency-w:neona:{EDITOR}:{owner}:{peer}")
+                saved = storage._sb_get(TASKS, {
+                    "owner_telegram_id": f"eq.{owner}", "task_kind": f"eq.{EDITOR}",
+                    "id": f"eq.{editor}", "select": "result", "limit": 1})
+                data = saved[0]["result"] if saved else {}
+                if data.get("state") != "sent" or not data.get("dispatched_at"):
+                    continue
+            else:
                 continue
-            peer, story = int(data["recipient"]), int(data["story_id"])
-            if story <= 0 or row["id"] != key(f"agency-w:story-reply:{owner}:{peer}:{story}"):
+            if peer <= 0 or peer == owner or int(data.get("message_id") or 0) <= 0 or not data.get("sent_at"):
                 continue
-        elif row["task_kind"] == ACTION and data.get("action") == "send":
-            peer, story = int(data["contact_id"]), 0
-            if row["id"] != key(f"agency-w:neona:{owner}:{peer}:send:"):
-                continue
-            editor = key(f"agency-w:neona:{EDITOR}:{owner}:{peer}")
-            saved = storage._sb_get(TASKS, {
-                "owner_telegram_id": f"eq.{owner}", "task_kind": f"eq.{EDITOR}",
-                "id": f"eq.{editor}", "select": "result", "limit": 1})
-            data = saved[0]["result"] if saved else {}
-            if data.get("state") != "sent" or not data.get("dispatched_at"):
-                continue
-        else:
-            continue
-        if peer <= 0 or peer == owner or int(data.get("message_id") or 0) <= 0 or not data.get("sent_at"):
-            continue
-        age = now - datetime.fromisoformat(data["sent_at"])
-        if timedelta(seconds=45) <= age <= timedelta(hours=24):
-            yield peer, story, data
+            age = now - datetime.fromisoformat(data["sent_at"])
+            if timedelta(seconds=45) <= age <= timedelta(hours=24):
+                yield peer, story, data
+        except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+            print("[TouchWatch] invalid_receipt_skipped", flush=True)
 
 
 def reconcile(storage, owner, now, excluded):

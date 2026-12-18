@@ -101,7 +101,7 @@ def _daily_task_source(storage, owner_id, day):
 
 
 async def _read_active_group_authors(session_string, api_id, api_hash, chat,
-                                     excluded, desired=30, message_limit=800, *, public_only=False, bio_limit=0):
+                                     excluded, desired=30, message_limit=800, *, public_only=False, bio_limit=0, review_public=False):
     """Read recent HUMAN authors from the exact selected group.
 
     This is the primary path for large groups where Telegram may hide the full
@@ -231,7 +231,9 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
                 }
                 authors[uid] = item
 
-            if len(item["group_messages"]) < 4:
+            # BUSINESS can inspect the rest of the same bounded public page in
+            # memory. The saved card is trimmed back to four excerpts.
+            if len(item["group_messages"]) < 4 or (public_only and review_public):
                 item["group_messages"].append(text[:700])
                 group_name = str(getattr(entity, "username", "") or "").strip()
                 if group_name and getattr(message, "id", None):

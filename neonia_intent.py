@@ -56,6 +56,11 @@ def infer(part, role):
         return has("(?:"+a+r")\b",p) and has(b,p)
     if has(r"записал(?:ась|ся|ись)|прош(?:ла|ел|ли) курс|прохожу обучение|купил[аи]? курс|учусь на|посетил[аи]? |мне предложили|участвую в|приглашают|проводят|предлагают|обучают|помогают",p):
         return None
+    if not has(r"игр|футбол|спорт|ваканси|резюме|для подруги|для друга|по просьбе", p) and has(
+            r"(?:развиваю|строю|расширяю|формирую|набираю) (?:свою |нашу )?(?:команду в (?:млм|mlm|сетевом бизнесе|сетевом маркетинге)|сетевую команду)|"
+            r"(?:ищу|приглашаю|набираю) (?:новых )?партнеров для (?:развития|расширения) (?:моей|своей|нашей) (?:сетевой )?команды|"
+            r"(?:обучаю|сопровождаю) (?:новичков|партнеров) в (?:моей|своей|нашей) сетевой команде", p):
+        return "team","Развитие команды и поиск партнёров"
     if match(r"набираю|ищу|ищем|приглашаю|расширяю|строю|развиваю|открываю|формирую",r"партнер\w* в|в (?:свою |нашу )команд|сетев\w* (?:бизнес|маркетинг)|команду партн"):
         if not has(r"в команд\w* (?:игр|для игр|по футбол)|ваканси|резюме",p):
             return "team","Развитие команды и поиск партнёров"
@@ -84,6 +89,30 @@ def infer(part, role):
         return "service",role
     if role and has(r"(?:консультирую|провожу|обучаю|работаю с|помогаю|принимаю|мои услуги|предлагаю|приглашаю на|запишитесь|ко мне на|мои клиенты|беру в работу)\b",p):
         return "service",role
+
+
+# Only exact, non-commercial acknowledgements can be common across
+# unrelated speakers. Never exempt a link, invitation or repeated ad.
+_SOCIAL = frozenset({"спасибо", "спасибо большое", "большое спасибо", "добрый день",
+                     "здравствуйте", "доброе утро", "добрый вечер", "всем привет",
+                     "привет", "благодарю", "да", "нет", "ок", "хорошо"})
+
+
+def review_author(author, group, rules, frequencies, normalize):
+    messages = author.get("professional_messages") or []
+    for m in messages:
+        key = normalize(m["text"])
+        if frequencies[key] > 3 and key and key not in _SOCIAL:
+            return None, "duplicate_spam"
+    # Retain all risk, hiring, identity, authorship, freshness and link
+    # checks before selecting evidence, even outside the saved snippets.
+    card, reason = analyze(author, group, rules)
+    if card:
+        chosen = card["business_evidence"][0]
+        saved = sorted(messages, key=lambda m: m.get("url") != chosen)[:4]
+        card["professional_messages"] = saved
+        card["group_messages"] = [m["text"] for m in saved]
+    return card, reason
 
 
 def analyze(author, group, rules):

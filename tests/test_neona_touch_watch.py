@@ -77,3 +77,11 @@ class TouchWatch(unittest.TestCase):
         self.storage._sb_get.side_effect=[[self.story],[{"context":state}]]
         self.assertEqual(self.run_watch()["linked"],1)
         self.storage._sb_post.assert_not_called()
+
+    def test_bad_receipt_does_not_hide_following_confirmed_receipt(self):
+        broken = dict(self.story, result=dict(self.story["result"], sent_at="unknown"))
+        self.storage._sb_get.side_effect=[[broken,self.story],[]]
+        totals = self.run_watch()
+        self.assertEqual(totals["confirmed"],1)
+        self.assertEqual(totals["recovered"],1)
+        self.storage._sb_post.assert_called_once()
