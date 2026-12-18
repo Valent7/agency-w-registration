@@ -175,6 +175,27 @@ def _client_ip(request):
     return request.client.host if request.client else "unknown"
 
 
+def _journal_identity(ref: str) -> dict:
+    """Derive both the calendar and the public profile from one verified membership."""
+    from journal_card_common import public_fields
+    owner = resolve_owner(ref)
+    card = {}
+    try:
+        rows = _rows("journal_partner_cards", {"owner_id":"eq."+str(owner["owner_id"]),
+                     "published":"eq.true", "limit":1})
+        if rows:
+            card = public_fields(rows[0], os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"])
+    except Exception:
+        # A failed profile lookup must not change the appointment owner.
+        card = {}
+    if card.get("display_name"):
+        owner["owner_name"] = card["display_name"]
+    token = sign({"kind":"identity","sid":uuid.uuid4().hex,"issued":int(time.time()),**owner})
+    name, _ = owner_presentation(owner["owner_name"])
+    return {"session":token,"owner_name":name,"owner_intro":owner_intro(owner["owner_name"]),
+            "attribution":owner["attribution"],"card":card}
+
+
 async def identity(request):
     origin = request.headers.get("origin", "")
     if origin not in ORIGINS:
@@ -185,11 +206,8 @@ async def identity(request):
         ref = request.query_params.get("ref") or ""
         if len(ref) > 40:
             raise ValueError("ref")
-        token, owner = create_identity(ref)
-        name,_ = owner_presentation(owner["owner_name"])
-        return reply({"session":token,"owner_name":name,
-                      "owner_intro":owner_intro(owner["owner_name"]),
-                      "attribution":owner["attribution"]},origin=origin)
+        import asyncio
+        return reply(await asyncio.to_thread(_journal_identity,ref),origin=origin)
     except ValueError:
         return reply({"error":"Не удалось подтвердить пригласившего. Откройте исходную ссылку на калькулятор из его сообщения."},400,origin)
     except Exception:
