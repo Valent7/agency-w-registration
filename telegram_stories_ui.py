@@ -1410,13 +1410,20 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     from neonia_delegation_policy import PILOT_OWNER
     pilot_owner = owner_id == PILOT_OWNER
     st.markdown("### 🌿 Радар Stories Telegram")
-    st.caption("Поиск запускается только по кнопке. Сообщения автоматически не отправляются.")
+    if pilot_owner:
+        st.caption("Неония проверяет ленту в фоне. Кнопка запускает поиск и подготовку комментариев. Отправку выбираете вы.")
+    else:
+        st.caption("Поиск запускается только по кнопке. Сообщения автоматически не отправляются.")
     if pilot_owner:
         from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
-        from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, load_story_reply_topics
+        from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, load_story_reply_topics, telegram_pause_notice
+        notice = telegram_pause_notice(owner_id)
+        if notice:
+            st.warning(f"{notice} Поиск и отправка комментариев из кабинета временно недоступны. Сохранённые тексты можно читать.")
+            st.button("Обновить статус Telegram", key=f"telegram_stories_status_{owner_id}")
 
         if st.button(
-            "Найти 5 Stories", key=f"telegram_stories_run_{owner_id}",
+            "Найти 5 Stories", key=f"telegram_stories_run_{owner_id}", disabled=bool(notice),
             type="primary", use_container_width=True,
         ):
             with st.spinner("Неония ищет актуальные Stories, Неона готовит комментарии…"):
@@ -1589,12 +1596,14 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 with st.form(f"{reply_key}_send"):
                     reply = st.text_area("Комментарий Неоны", value=draft["reply"],
                         key=reply_key, height=110, max_chars=3000)
-                    send = st.form_submit_button("Отправить комментарий")
-                if send:
+                    send = st.form_submit_button("Отправить комментарий", disabled=bool(notice))
+                if send and not notice:
                     try:
                         receipt = _run(send_story_reply(
                             owner_id, item, reply, _load_session(owner_id), _api_credentials(),
                         ))
+                    except TelegramSearchPaused as exc:
+                        st.warning(f"{exc} Отправка не начиналась.")
                     except ValueError as exc:
                         st.warning(str(exc))
                     except FloodWaitError as exc:

@@ -86,14 +86,31 @@ class TelegramSearchPaused(RuntimeError):
 
 
 def _find_telegram_wait(owner_id, now):
+    # All deadlines are written in UTC. An overlapping shorter pause must not
+    # undo an existing one. Keep the web guard aligned with the live worker.
     rows = telegram._sb_get(TASK_TABLE, {
         "owner_telegram_id": f"eq.{owner_id}", "task_kind": "eq.neonia_telegram_floodwait",
-        "select": "result", "order": "created_at.desc", "limit": 1,
+        "select": "result", "order": "result->>until.desc.nullslast", "limit": 1,
     })
     if rows:
         until = datetime.fromisoformat(rows[0]["result"]["until"])
         if until > now:
-            raise TelegramSearchPaused(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.")
+            # Show the first whole second at which the action is allowed.
+            shown = until + timedelta(seconds=1) if until.microsecond else until
+            raise TelegramSearchPaused(
+                f"Пауза Telegram до {shown.astimezone(BERLIN):%d.%m %H:%M:%S} по Берлину."
+            )
+
+
+def telegram_pause_notice(owner_id):
+    """Read the recorded deadline only. Never probe Telegram from a view."""
+    try:
+        _find_telegram_wait(owner_id, datetime.now(timezone.utc))
+    except TelegramSearchPaused as pause:
+        return str(pause)
+    except Exception:
+        return "Не удалось проверить срок паузы Telegram."
+    return ""
 
 
 def _save_telegram_wait(owner_id, seconds):

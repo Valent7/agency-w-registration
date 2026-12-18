@@ -49,10 +49,23 @@ def current_batch(owner):
     return (rows[0].get("batch") or {}) if rows else {}
 
 
+def _telegram_notice(owner):
+    from neonia_pilot_daily import telegram_pause_notice
+    return telegram_pause_notice(owner)
+
+
+def _search_status(batch, notice):
+    # The saved run summary contains a historical duration, not a countdown.
+    previous = str((batch.get("last_selected_search") or {}).get("message") or "")
+    counts = previous.partition("Пауза Telegram на ")[0].strip()
+    return " ".join(part for part in (counts, notice) if part)
+
+
 def render(st, owner, area):
     owner = int(owner)
     from neonia_delegation_policy import PILOT_OWNER
     director = owner == PILOT_OWNER
+    notice = _telegram_notice(owner) if director else ""
     prefix = f"topup_{area}_{owner}"
     if area == "neona":
         render_catalog(st, owner)
@@ -70,7 +83,7 @@ def render(st, owner, area):
                         else:
                             st.warning(response["message"])
                 elif batch.get("last_selected_search",{}).get("remaining_groups") is not None:
-                    st.caption(batch["last_selected_search"].get("message",""))
+                    st.caption(_search_status(batch, notice))
             except Exception:
                 st.warning("Не удалось проверить сохранённые карточки Telegram.")
     with st.expander("Добор кандидатов Telegram · время и запуск"):
@@ -81,7 +94,7 @@ def render(st, owner, area):
             by_kind = {r["task_kind"]:r["result"] for r in rows}
             saved = by_kind.get(AUTO, {}).get("time")
             if director:
-                st.caption("Неония работает круглосуточно порциями до восьми групп. После 5/5 новый поиск запускается вручную. Паузы Telegram соблюдаются. Отправки нет.")
+                st.caption("Неония проверяет до двух групп за проход с перерывами между проходами. После 5/5 новый поиск запускается вручную. Паузы Telegram соблюдаются. Отправки нет.")
             else:
                 st.caption("Утренняя выдача в 04:00 МСК. Добор дополняет подборку до пяти. Stories запускаются отдельно вручную. "
                        "Сообщения кандидатам не отправляются.")
@@ -97,7 +110,7 @@ def render(st, owner, area):
                     st.rerun()
             pending = by_kind.get(MANUAL, {}).get("next_msk")
             if pending:
-                st.info("Заявка на добор принята. Обновите страницу через несколько минут.")
+                st.info(("Заявка на добор в очереди. " + notice).strip())
             if st.button("Добрать сейчас", key=prefix + "_now", disabled=bool(pending)):
                 if director:
                     reply = request_director_scan(owner)
@@ -200,7 +213,7 @@ def render_director_health(st, owner):
             size = len(set(batch.get("candidate_ids") or []))
             goal = max(5,int(batch.get("telegram_target",5)))
             if size < goal:
-                issues.append(f"Telegram — {size}/{goal}. " + (batch.get("last_selected_search") or {}).get("message",""))
+                issues.append(f"Telegram — {size}/{goal}. " + _search_status(batch, _telegram_notice(owner)))
         elif local.hour >= 3:
             issues.append("Нет подтверждения сегодняшней выдачи Telegram.")
         if local.hour >= 3:
@@ -246,7 +259,7 @@ def request_director_scan(owner):
                                  "owner_telegram_id":f"eq.{owner}", "select":"result"})
         if not rows or not rows[0]["result"].get("next_msk"):
             save(owner, MANUAL)
-        return {"ok":True,"message":"Заявка на добор передана Неонии. Обновите кабинет через несколько минут."}
+        return {"ok":True, "message":("Заявка на добор в очереди. " + _telegram_notice(owner)).strip()}
     except Exception:
         return {"ok":False,"message":"Не удалось подтвердить заявку на добор Telegram."}
 
