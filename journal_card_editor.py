@@ -91,10 +91,14 @@ class Store:
             response=self.call("POST",self.table,headers={"Prefer":"return=representation"},json=data)
         if not response.json():
             raise RuntimeError("changed")
-        if "recording" in data and old.get("recording")!=data["recording"]:
-            self.remove_media(old.get("recording",""))
+        # Also preserve older videos moved between columns.
+        previous={old.get(k) for k in ("recording","video_path")}
+        current={data.get(k,old.get(k)) for k in ("recording","video_path")}
+        for path in previous-current:
+            if path:
+                self.remove_media(path)
 
-def render_card(owner: int, name: str, link: str, secret: Callable[[str],str]) -> None:
+def render_card(owner: int, name: str, link: str, secret: Callable[[str],str], section: str="photo") -> None:
     st.markdown("#### Моя визитка в журнале")
     st.caption("Покажите читателю, с кем он встретится. Текст и фото можно подготовить без публикации.")
     try:
@@ -113,37 +117,58 @@ def render_card(owner: int, name: str, link: str, secret: Callable[[str],str]) -
         if live and st.button("Снять с публикации",key=ns+"hide"):
             db.save({"published":False,"consent_at":None,"consent_version":None},old)
             done("Визитка снята с публикации. Черновик сохранён.")
-        if old and st.checkbox("Хочу удалить визитку и запись",key=ns+"remove"):
+        if old and st.checkbox("Хочу удалить визитку и записи",key=ns+"remove"):
             if st.button("Удалить без восстановления",key=ns+"delete"):
                 deleted=db.call("DELETE",db.table,params={**db.filters,"updated_at":"eq."+old["updated_at"]},
                                 headers={"Prefer":"return=representation"}).json()
                 if not deleted:
                     raise RuntimeError("changed")
                 db.remove_media(old.get("recording",""))
+                db.remove_media(old.get("video_path",""))
                 done("Визитка удалена. Партнёрская ссылка продолжает работать.")
         def field(label: str,k: str,n: int,default: str="") -> str:
             return st.text_input(label,value=old.get(k,default),max_chars=n,key=ns+k).strip()
-        display=field("Имя и фамилия","display_name",70,str(name or ""))
+        # Put the requested control first without hiding or resetting the others.
         pic=old.get("portrait","")
-        photo=st.file_uploader("Загрузить портрет · до 8 МБ",type=["jpg","jpeg","png","webp"],key=ns+"pic")
-        if photo:
-            x=st.slider("Положение по горизонтали",0,100,50,key=ns+"x")
-            y=st.slider("Положение по вертикали",0,100,45,key=ns+"y")
-            z=st.slider("Приближение, %",100,250,100,key=ns+"z")
-            pic=crop(photo.getvalue(),x,y,z)
-        elif pic and st.checkbox("Убрать фотографию",key=ns+"nop"):
-            pic=""
-        bio=st.text_area("Почему я здесь",old.get("story",""),max_chars=650,key=ns+"bio",
-                    placeholder="Чем вы занимаетесь и чем можете помочь читателю?").strip()
-        st.caption("Одна запись до 30 МБ. Для замены загрузите новый файл.")
-        recording=old.get("recording","")
-        kind=st.radio("Формат",["Аудио","Видео"],horizontal=True,key=ns+"kind")
-        rec=st.file_uploader("Загрузить "+kind.lower(),type=["mp3","wav","ogg","m4a"] if kind=="Аудио" else ["mp4","webm"],key=ns+kind)
-        if rec:
-            raw=rec.getvalue()
-            ext=media_type(rec.name,raw)
-        elif recording and st.checkbox("Убрать запись",key=ns+"nor"):
-            recording=""
+        previous=old.get("recording","")
+        legacy_movie=previous.endswith((".webm",".mp4"))
+        paths={"audio":"" if legacy_movie else previous,
+               "video":old.get("video_path") or (previous if legacy_movie else "")}
+        uploads: dict[str,tuple[bytes,str]]={}
+        fields=["photo","story","audio","video"]
+        if section in fields:
+            fields.remove(section)
+            fields.insert(0,section)
+        for part in fields:
+            if part=="photo":
+                photo=st.file_uploader("Загрузить фото · JPG, PNG или WebP до 8 МБ",type=["jpg","jpeg","png","webp"],key=ns+"pic")
+                if photo:
+                    x=st.slider("Положение по горизонтали",0,100,50,key=ns+"x")
+                    y=st.slider("Положение по вертикали",0,100,45,key=ns+"y")
+                    z=st.slider("Приближение, %",100,250,100,key=ns+"z")
+                    pic=crop(photo.getvalue(),x,y,z)
+                    st.image(base64.b64decode(pic),width=160)
+                elif pic and st.checkbox("Убрать фотографию",key=ns+"nop"):
+                    pic=""
+            elif part=="story":
+                display=field("Имя и фамилия","display_name",70,str(name or ""))
+                bio=st.text_area("Почему я здесь",old.get("story",""),height=170,max_chars=650,key=ns+"bio",
+                    placeholder="Что привело меня в Агентство W? Что я хочу изменить и почему мне это важно?")
+                bio=bio.strip()
+            else:
+                video=part=="video"
+                label="видео" if video else "аудио"
+                formats=["mp4","webm"] if video else ["mp3","wav","ogg","m4a"]
+                rec=st.file_uploader("Загрузить "+label+" · до 30 МБ",type=formats,key=ns+part)
+                if rec:
+                    raw=rec.getvalue()
+                    ext=media_type(rec.name,raw)
+                    if ext not in formats:
+                        return st.error("Выберите подходящий формат записи.")
+                    uploads[part]=(raw,ext)
+                elif paths[part] and st.checkbox("Убрать "+label,key=ns+"remove"+part):
+                    paths[part]=""
+        st.caption("Можно оставить обе записи. После загрузки проверьте предпросмотр и нажмите кнопку публикации внизу.")
         st.caption("Для публикации укажите только те контакты, которые готовы показать всем.")
         email=field("Электронная почта","email",150)
         tg=field("Telegram","tg",32).lstrip("@")
@@ -155,16 +180,18 @@ def render_card(owner: int, name: str, link: str, secret: Callable[[str],str]) -
             st.subheader(html.escape(display))
             if bio:
                 st.text(bio)
-            if rec:
-                (st.audio if kind=="Аудио" else st.video)(raw,format=TYPES[ext])
-            elif recording:
-                src=signed_url(db.url,db.key,recording)
-                if src:
-                    (st.video if recording.endswith((".mp4",".webm")) else st.audio)(src,format=TYPES[recording.split(".")[-1]])
-                else:
-                    st.warning("Предпросмотр записи временно недоступен.")
+            for part,player in (("audio",st.audio),("video",st.video)):
+                if part in uploads:
+                    raw,ext=uploads[part]
+                    player(raw,format=TYPES[ext])
+                elif paths[part]:
+                    src=signed_url(db.url,db.key,paths[part])
+                    if src:
+                        player(src,format=TYPES[paths[part].split(".")[-1]])
+                    else:
+                        st.warning("Предпросмотр записи временно недоступен.")
             st.text(" · ".join(v for v in [email,"@"+tg if tg else "",wa] if v))
-        consent=st.checkbox("Разрешаю Агентству W открыто показывать моё имя, фото, рассказ, запись и выбранные контакты в журнале и форме встречи. У меня есть права на эти материалы. Снять визитку можно здесь в любой момент.",key=ns+"yes")
+        consent=st.checkbox("Разрешаю Агентству W открыто показывать моё имя, фото, рассказ, записи и выбранные контакты в журнале и форме встречи. У меня есть права на эти материалы. Снять визитку можно здесь в любой момент.",key=ns+"yes")
         st.caption("Обновление заменит предыдущую версию. После снятия уже открытые страницы и копии у читателей могут сохраниться.")
         publish=st.button("Обновить публикацию" if live else "Опубликовать визитку",type="primary",disabled=not consent,key=ns+"pub")
         draft=not live and st.button("Сохранить черновик",key=ns+"draft")
@@ -178,9 +205,17 @@ def render_card(owner: int, name: str, link: str, secret: Callable[[str],str]) -
             return st.error("Проверьте адрес почты.")
         if wa and not re.fullmatch(r"\+[1-9]\d{7,14}",wa):
             return st.error("Начните номер с + и кода страны.")
-        if rec:
-            recording=db.upload(raw,ext)
-        db.save(dict(display_name=display,portrait=pic,story=bio,email=email,tg=tg,wa=wa,recording=recording,
+        created=[]
+        try:
+            for part,(raw,ext) in uploads.items():
+                paths[part]=db.upload(raw,ext)
+                created.append(paths[part])
+        except Exception:
+            for path in created:
+                db.remove_media(path)
+            raise
+        db.save(dict(display_name=display,portrait=pic,story=bio,email=email,tg=tg,wa=wa,
+                     recording=paths["audio"],video_path=paths["video"],
                      published=bool(publish and consent),consent_at=datetime.now(timezone.utc).isoformat() if publish else None,
                      consent_version="journal-v1" if publish else None),old)
         done("Визитка опубликована. Откройте журнал по своей ссылке." if publish else "Черновик сохранён. Видите его только вы.")

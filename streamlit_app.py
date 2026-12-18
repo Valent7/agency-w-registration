@@ -8672,6 +8672,23 @@ if telegram_login_valid or remembered_data:
             )
             st.stop()
 
+        # Direct links only choose a section. Ownership comes from the signed-in member.
+        card_section = str(st.query_params.get("journal_card", ""))
+        if card_section in {"photo", "story", "audio", "video"}:
+            from journal_card_editor import render_card
+            requested = str(st.query_params.get("invitation", ""))
+            if requested and requested != str(member_code):
+                st.warning("Вы открыли приглашение другого партнёра. Изменить можно только свою визитку.")
+            render_card(int(telegram_id), str(first_name),
+                        "https://agency-w-journal.onrender.com/?ref=" + str(member_code),
+                        _require_runtime_secret, card_section)
+            if st.button("Вернуться в кабинет", key="wj_back"):
+                for param in ("journal_card", "invitation"):
+                    if param in st.query_params:
+                        del st.query_params[param]
+                st.rerun()
+            st.stop()
+
         # После подтверждения 5 лож доступ к Агентству W уже открыт.
         # Неола встречает партнёра один раз за день ещё до открытия её отдельного окна.
         # Если браузер запрещает autoplay, голос запускается при первом действии пользователя.

@@ -1,0 +1,1 @@
+alter table public.journal_partner_cards add column video_path text not null default '' check (video_path='' or video_path ~ '^[0-9a-f]{32}\.(mp4|webm)$');
