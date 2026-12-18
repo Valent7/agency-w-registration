@@ -24,6 +24,7 @@ from telethon import TelegramClient
 from telethon.sessions import StringSession
 
 from agency_core import agency_core_prompt
+from neona_scan_health import provider_failure, record_dialog_error
 from neona_farewell_gift import closing_gift
 
 NEONA_DIALOG_CORE = agency_core_prompt(
@@ -2640,7 +2641,7 @@ async def sync_owner_once(
                     state = await inspect_telegram_boundaries(config, client, entity, state)
                 except (requests.RequestException, RuntimeError, DialogError) as exc:
                     print(f"[NeonaStable] boundary check failed: {type(exc).__name__}", flush=True)
-                    stats["errors"] += 1
+                    record_dialog_error(stats)
                     continue
                 if not followup_allowed(state, contact_id):
                     continue
@@ -2667,8 +2668,8 @@ async def sync_owner_once(
                             continue
                         replied = await process_telegram_turn(config, client, entity, state, latest[0], owner_name)
                     except (requests.RequestException, RuntimeError, DialogError) as exc:
-                        print(f"[NeonaStable] incoming turn stopped: {type(exc).__name__}", flush=True)
-                        stats["errors"] += 1
+                        print(f"[NeonaStable] owner={int(owner_id)} incoming turn stopped: {provider_failure(exc) or type(exc).__name__}", flush=True)
+                        record_dialog_error(stats)
                     else:
                         stats["replied"] += int(replied)
                         stats["processed"] += int(replied)
@@ -2691,15 +2692,32 @@ async def sync_owner_once(
             all_recent.sort(key=lambda item: int(item.id))
             recent.sort(key=lambda item: int(item.id))
             latest_incoming_id = int(recent[-1].id) if recent else 0
-            if state is not None:
-                stop = next((message for message in reversed(recent)
-                             if message.is_private and message.sender_id == contact_id
-                             and stop_requested(message.message)), None)
-                if stop is not None:
+            stop = next((message for message in reversed(recent)
+                         if message.is_private and message.sender_id == contact_id
+                         and stop_requested(message.message)), None)
+            if stop is not None:
+                # A receipt may arrive before the first dialog row exists.
+                # Never let a later message in this batch hide an explicit stop.
+                if state is None and initialize_new_dialogs:
+                    _save_dialog_state(
+                        config, int(owner_id), contact_id, last_incoming_id=int(stop.id),
+                        stage="contact_closed", greeted=False,
+                        context={"channel": "telegram", "telegram_owner_paused": True,
+                                 "telegram_followup_mode": "blocked", "contact_dialog_closed": True,
+                                 "contact_boundary": "do_not_contact", "contact_stop_message_id": int(stop.id),
+                                 "contact_dialog_closed_reason": "explicit_stop"},
+                    )
+                elif state is not None:
                     context = {**(state.get("context") or {}), "channel": "telegram",
                                "telegram_owner_paused": True, "telegram_followup_mode": "blocked"}
-                    save_stop(config, state, context, int(stop.id))
-                    continue
+                    try:
+                        save_stop(config, state, context, int(stop.id))
+                    except DialogError:
+                        # A concurrent change invalidates this row only. Never reply
+                        # on conflict. Re-check the stop on the next scan.
+                        record_dialog_error(stats)
+                        print(f"[NeonaBoundary] owner={int(owner_id)} stop_save_conflict=true", flush=True)
+                continue
 
             if diag_this_run:
                 state_last_before = int((state or {}).get("last_incoming_message_id") or 0)
@@ -2777,7 +2795,7 @@ async def sync_owner_once(
                             f"{type(exc).__name__}: {exc}",
                             flush=True,
                         )
-                        stats["errors"] += 1
+                        record_dialog_error(stats)
 
             if state is None:
                 # Если точка отсчёта не была создана в момент отправки,
@@ -3383,7 +3401,7 @@ async def sync_owner_once(
                             f"{type(exc).__name__}: {exc}",
                             flush=True,
                         )
-                        stats["errors"] += 1
+                        record_dialog_error(stats)
                     continue
 
                 partner_context = {
@@ -3798,7 +3816,7 @@ async def sync_owner_once(
                             greeted=bool(state.get("greeted", False)),
                             context=final_context,
                         )
-                        stats["errors"] += 1
+                        record_dialog_error(stats)
                         continue
 
                     _voice_diag_add(
@@ -3814,7 +3832,7 @@ async def sync_owner_once(
                         greeted=bool(state.get("greeted", False)),
                         context=working_context,
                     )
-                    stats["errors"] += 1
+                    record_dialog_error(stats)
                     continue
 
                 # Любую дальнейшую обработку одного и того же batch ограничиваем.
@@ -3851,7 +3869,7 @@ async def sync_owner_once(
                         latest_message_id=int(latest.id),
                         attempts=previous_attempts,
                     )
-                    stats["errors"] += 1
+                    record_dialog_error(stats)
                     continue
 
                 current_attempt = previous_attempts + 1
@@ -3974,7 +3992,7 @@ async def sync_owner_once(
                                 f"{type(exc).__name__}: {exc}",
                                 flush=True,
                             )
-                            stats["errors"] += 1
+                            record_dialog_error(stats)
 
                     if any(
                         _telegram_message_kind(item) in {"voice", "audio"}
@@ -4011,32 +4029,20 @@ async def sync_owner_once(
                 except Exception as exc:
                     if _flood_wait_seconds(exc):
                         raise
+                    reason = provider_failure(exc)
                     print(
-                        "[NeonaDialogError] "
-                        f"owner={int(owner_id)} contact={contact_id} "
-                        f"message_id={int(latest.id)} attempt={current_attempt} "
-                        f"{type(exc).__name__}: {exc}",
+                        f"[NeonaDialogError] owner={int(owner_id)} attempt={current_attempt} "
+                        f"reason={reason or type(exc).__name__}",
                         flush=True,
                     )
                     _voice_diag_add(
                         "dialog_or_send_error",
                         latest_message_id=int(latest.id),
                         attempt=current_attempt,
-                        error=f"{type(exc).__name__}: {exc}",
+                        error=reason or type(exc).__name__,
                     )
-                    stats["errors"] += 1
-
-                    api_response = getattr(exc, "response", None)
-                    api_quota_exhausted = False
-                    if api_response is not None and api_response.status_code == 429:
-                        try:
-                            api_error = api_response.json().get("error", {})
-                            api_quota_exhausted = bool(
-                                {str(api_error.get("code") or ""), str(api_error.get("type") or "")}
-                                & {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"}
-                            )
-                        except (ValueError, AttributeError, TypeError):
-                            pass
+                    record_dialog_error(stats)
+                    api_quota_exhausted = reason == "openai_429_quota"
                     if current_attempt >= MAX_MESSAGE_PROCESSING_ATTEMPTS or api_quota_exhausted:
                         # После 3 неудач прекращаем платный цикл. Человека не
                         # спамим автоматическими повторами; новый входящий текст
@@ -4046,7 +4052,7 @@ async def sync_owner_once(
                             "last_processing_failed_id": int(latest.id),
                             "last_processing_failed_attempts": current_attempt,
                             "last_processing_failed_at": datetime.now(UTC).isoformat(),
-                            "last_processing_error": (
+                            "last_processing_error": reason or (
                                 f"{type(exc).__name__}: {exc}"
                             )[:500],
                         }

@@ -15,6 +15,7 @@ from telethon import TelegramClient, events, types
 from telethon.sessions import StringSession
 
 import neona_telegram_dialogs as core
+from neona_scan_health import account_scan_failed
 
 
 def _owner_ids(value: str) -> set[int]:
@@ -196,7 +197,7 @@ class RealtimePilots:
 
             # Establish state and catch up before taking ownership from polling.
             initial_stats = await self._scan(owner_id, owner_name, client)
-            if initial_stats["errors"]:
+            if account_scan_failed(initial_stats):
                 raise core.DialogError("Realtime initial scan did not pass safety checks")
             self._set_ready(owner_id, True)
             print(f"[NeonaRealtime] owner={owner_id} listener_ready=true", flush=True)
@@ -314,14 +315,14 @@ class RealtimePilots:
                             f"replied={stats['replied']}",
                             flush=True,
                         )
-                    if stats["errors"]:
+                    if account_scan_failed(stats):
                         consecutive_failures += 1
                     else:
                         consecutive_failures = 0
                     if full:
                         next_full_scan = time.monotonic() + self.poll_seconds
                     if consecutive_failures >= 3:
-                        raise core.DialogError("Realtime repeated dialog processing errors")
+                        raise core.DialogError("Realtime repeated account scan errors")
                 except Exception as exc:
                     wait = core._flood_wait_seconds(exc)
                     if wait:
@@ -352,7 +353,7 @@ class RealtimePilots:
             f"[NeonaRealtime] owner={owner_id} mode={'full' if target_entities is None else 'targeted'} "
             f"duration_s={time.monotonic() - started:.2f} "
             f"processed={stats['processed']} replied={stats['replied']} "
-            f"errors={stats['errors']}",
+            f"errors={stats['errors']} dialog_errors={stats.get('dialog_errors', 0)}",
             flush=True,
         )
         return stats

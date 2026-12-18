@@ -213,6 +213,9 @@ def _call_reasoning_model(config, instructions: str, input_text: str, *, owner_i
                 return answer
             last_error = RuntimeError(f"{model}: пустой ответ")
         except Exception as exc:
+            # Trying another model immediately can multiply the same quota failure.
+            if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+                raise
             last_error = exc
             continue
 

@@ -9,6 +9,7 @@ import requests
 
 import neona_telegram_dialogs as core
 import neona_conversation as dialogue
+from neona_scan_health import provider_failure
 
 
 def dedicated_config(config, *, draft_only=True):
@@ -166,6 +167,14 @@ async def _recent_context(client, entity, state, message_id):
 def stop_requested(text):
     value = core._normalize_intent_text(text).replace("’", "'")
     if re.fullmatch(r"(?:пожалуйста[, ]+|please[, ]+)?(?:стоп|stop)[!.,… ]*(?:пожалуйста|please)?[!.,… ]*", value):
+        return True
+    if re.fullmatch(
+        r"(?:неона[, ]+)?(?:пожалуйста[, ]+)?(?:"
+        r"(?:ты|вы) (?:больше )?(?:со мной не долж(?:на|ен|ны) (?:разговаривать|общаться)"
+        r"|не долж(?:на|ен|ны) (?:со мной (?:разговаривать|общаться)|(?:разговаривать|общаться) со мной))"
+        r"|(?:больше )?не (?:разговаривай(?:те)?|общай(?:ся|тесь)) со мной"
+        r")[!.,… ]*", value,
+    ):
         return True
     return bool(re.search(
         r"\b(?:не (?:пиши(?:те)?|звони(?:те)?|связывайтесь со мной|присылайте мне сообщения)"
@@ -405,10 +414,18 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
         updated = {**context, "telegram_meeting_declined": True}
     else:
         name = core._first_name(entity, str(context.get("recipient_name") or ""))
-        reply, stage, greeted, updated = core._process_message(
-            scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
-            text[:4000], message.date, {**state, "context": context},
-        )
+        try:
+            reply, stage, greeted, updated = core._process_message(
+                scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
+                text[:4000], message.date, {**state, "context": context},
+            )
+        except requests.HTTPError as exc:
+            reason = provider_failure(exc)
+            if reason:
+                # No release or replay of a claimed turn. Keep a safe reason for monitoring.
+                attempts[event] = {"status": "generation_failed", "reason": reason}
+                _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
+            raise
         if stage == "contact_closed" or updated.get("contact_dialog_closed"):
             save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
             return False
