@@ -89,16 +89,29 @@ class TelegramSearchPaused(RuntimeError):
         self.until = until
 
 
-def _find_telegram_wait(owner_id, now):
+def _find_telegram_wait(owner_id, now, *, background=False):
     rows = telegram._sb_get(TASK_TABLE, {
         "owner_telegram_id": f"eq.{owner_id}", "task_kind": "eq.neonia_telegram_floodwait",
-        "select": "result", "order": "result->>until.desc.nullslast", "limit": 1,
+        "select": "result", "order": "result->>until.desc.nullslast", "limit": 3 if background else 1,
     })
     if rows:
         # All deadlines are stored as UTC ISO strings by _save_telegram_wait.
         until = datetime.fromisoformat(rows[0]["result"]["until"])
         if until > now:
             raise TelegramSearchPaused(f"Telegram приостановил поиск до {until.astimezone(BERLIN):%d.%m %H:%M:%S}.", until=until)
+
+        if background:
+            # Protect only scheduled discovery. Never extend the provider's
+            # recorded deadline or delay conversation handling and delivery.
+            recent = [row["result"] for row in rows
+                      if datetime.fromisoformat(row["result"]["until"]) > now - timedelta(hours=2)]
+            if recent:
+                observed = until - timedelta(seconds=int(recent[0]["seconds"]))
+                rest_until = observed + timedelta(minutes=(15, 30, 60)[len(recent)-1])
+                if now < rest_until:
+                    return rest_until
+        else:
+            return until
 
 
 def _save_telegram_wait(owner_id, seconds):
@@ -131,6 +144,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         ), timeout=45))
     except FloodWaitError as exc:
         _save_telegram_wait(owner_id, exc.seconds)
+        print(f"[StoryWatch] flood_source=story_feed seconds={exc.seconds}", flush=True)
         raise
     recommendations = []
     rejections = {}
@@ -585,6 +599,10 @@ def morning_cycle(now=None):
         try:
             if not morning_access(owner):
                 continue
+            if owner == PILOT_OWNER:
+                from neonia_topup import director_ready
+                if not director_ready(local):
+                    continue
             def prepare(owner_id=owner):
                 sessions = telegram._sb_get("telegram_sessions", {
                     "select": "telegram_id", "telegram_id": f"eq.{owner_id}", "limit": 1})

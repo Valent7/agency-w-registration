@@ -166,7 +166,7 @@ def director_recovery(now=None):
     needs_review = bool(ids and (batch.get("commercial_archive") is not None or last.get("commercial_version"))
                         and batch.get("commercial_review") != "context-4")
     if len(ids) >= goal and not needs_review:
-        return
+        return "goal_reached"
     from business_tg import VERSION
     if (not needs_review and last.get("classifier")=="context-2" and last.get("commercial_version")==VERSION and last.get("remaining_groups") == 0
             and last.get("catalog_version")):
@@ -204,7 +204,12 @@ def director_ready(now):
     from neonia_delegation_policy import PILOT_OWNER
     from neonia_pilot_daily import _find_telegram_wait, TelegramSearchPaused
     try:
-        _find_telegram_wait(PILOT_OWNER, now)
+        rest = _find_telegram_wait(PILOT_OWNER, now, background=True)
+        if isinstance(rest, datetime):
+            if getattr(director_ready, "rest", None) != rest:
+                print(f"[DirectorWatch] search_rest_until_utc={rest.astimezone(timezone.utc).isoformat()}", flush=True)
+                director_ready.rest = rest
+            return False
     except TelegramSearchPaused as pause:
         if not pause.until:
             raise
@@ -216,7 +221,13 @@ def director_ready(now):
         "task_kind": "eq.neonia_v85_scan_run",
         "result->>channel": "in.(director_morning,personal_topup,manual_topup,telegram_recovery,story_watch)",
         "select": "updated_at", "order": "updated_at.desc", "limit": 1})
-    return not rows or now >= datetime.fromisoformat(rows[0]["updated_at"]) + timedelta(minutes=4)
+    if rows and now < datetime.fromisoformat(rows[0]["updated_at"]) + timedelta(minutes=4):
+        return False
+    # Keep manual requests in the queue if another search has the account.
+    busy = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{PILOT_OWNER}",
+        "task_kind": "eq.neonia_selected_search_lock", "status": "eq.В работе",
+        "select": "status", "limit": 1})
+    return not any(row.get("status") == "В работе" for row in busy)
 
 
 def story_watch(now):
@@ -266,7 +277,8 @@ def director_tick():
         return
     if story_watch(now):
         return
-    director_recovery()
+    if director_recovery() == "goal_reached":
+        return
     # Refresh the discovery catalogue only when recovery did no work.
     if director_ready(datetime.now(timezone.utc)):
         from neonia_group_catalog import refresh

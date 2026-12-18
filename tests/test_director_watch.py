@@ -55,7 +55,7 @@ class Watch(unittest.TestCase):
 
     def test_pending_user_request_precedes_automatic(self):
         manual={"owner_telegram_id":1,"task_kind":self.watch.MANUAL}
-        self.db._sb_get.side_effect=[[dict(manual,task_kind=self.watch.AUTO),manual],[]]
+        self.db._sb_get.side_effect=[[dict(manual,task_kind=self.watch.AUTO),manual],[],[]]
         self.watch.process=Mock()
         self.watch.story_watch=Mock()
         self.watch.director_recovery=Mock()
@@ -66,7 +66,7 @@ class Watch(unittest.TestCase):
         self.watch.director_recovery.assert_not_called()
 
     def test_rate_limit_survives_restart(self):
-        self.db._sb_get.return_value=[{"updated_at":self.now.isoformat()}]
+        self.db._sb_get.side_effect=[[{"updated_at":self.now.isoformat()}]]*2 + [[]]
         self.assertFalse(self.watch.director_ready(self.now+timedelta(seconds=239)))
         self.assertTrue(self.watch.director_ready(self.now+timedelta(seconds=240)))
 
@@ -99,3 +99,50 @@ class Watch(unittest.TestCase):
             self.watch.director_tick()
         self.scan.assert_not_called()
         self.prepare.assert_not_called()
+
+    def test_existing_search_keeps_manual_request_intact(self):
+        manual = {"owner_telegram_id":1, "task_kind":self.watch.MANUAL}
+        self.db._sb_get.side_effect = [[manual], [], [{"status":"В работе"}], [], [{"status":"В работе"}]]
+        self.watch.process = Mock()
+        self.watch.director_tick()
+        self.watch.process.assert_not_called()
+        self.scan.assert_not_called()
+        self.db._sb_patch.assert_not_called()
+
+    def test_background_rest_keeps_manual_request_intact(self):
+        self.pilot._find_telegram_wait.return_value = self.now + timedelta(minutes=15)
+        self.db._sb_get.return_value = [{"owner_telegram_id":1, "task_kind":self.watch.MANUAL}]
+        self.watch.process = Mock()
+        self.watch.director_tick()
+        self.watch.process.assert_not_called()
+        self.scan.assert_not_called()
+        self.db._sb_patch.assert_not_called()
+
+    def test_full_batch_does_not_trigger_extra_catalogue_reads(self):
+        self.watch.run_due = Mock(return_value=False)
+        self.watch.story_watch = Mock(return_value=False)
+        self.watch.director_ready = Mock(return_value=True)
+        self.db._sb_get.return_value = [{"batch":{"candidate_ids":[1,2,3,4,5]}}]
+        with patch.dict(sys.modules, {"neonia_passes":self.pilot,"neonia_group_catalog":Mock()}) as modules:
+            self.watch.director_tick()
+            modules["neonia_group_catalog"].refresh.assert_not_called()
+        self.prepare.assert_not_called()
+
+    def test_old_manual_survives_until_deadline_then_runs_once(self):
+        manual = {"owner_telegram_id":1, "task_kind":self.watch.MANUAL,
+                  "id":self.watch.key(1,self.watch.MANUAL), "updated_at":"original",
+                  "result":{"request":"one", "next_msk":"2026-12-18T14:18"}}
+        self.db._sb_get.return_value = [manual]
+        self.pilot._find_telegram_wait.side_effect = self.pilot.TelegramSearchPaused("wait", until=self.now)
+        self.assertFalse(self.watch.run_due(self.now-timedelta(seconds=1)))
+        self.db._sb_patch.assert_not_called()
+        self.pilot._find_telegram_wait.side_effect = None
+        self.pilot._find_telegram_wait.return_value = None
+        self.db._sb_get.side_effect = [[manual],[],[],[manual],[]]
+        self.assertTrue(self.watch.run_due(self.now))
+        self.assertFalse(self.watch.run_due(self.now+timedelta(seconds=30)))
+        self.prepare.assert_called_once()
+        self.db._sb_patch.assert_called_once()
+        self.assertIsNone(self.db._sb_patch.call_args.args[2]["result"]["next_msk"])
+        self.assertEqual(self.pilot._channel.call_args.kwargs["slot"], "one")
+        self.assertEqual(self.pilot._channel.call_args.args[0], "manual_topup")

@@ -70,19 +70,17 @@ async def discover(session, state, now):
         if not user or user.id != PILOT_OWNER:
             raise RuntimeError("session")
         groups = state.setdefault("groups", {})
-        for _ in range(3):
-            idx = state.get("cursor", 0)
-            topic, query = QUERIES[idx % len(QUERIES)]
-            if state.get("professional_cursor",0) < len(PROFESSIONS):
-                topic, query = PROFESSIONS[state.get("professional_cursor",0)]
-                state["professional_cursor"] = state.get("professional_cursor",0)+1
-            response = await client(SearchRequest(q=query, limit=45))
-            for entity in response.chats:
-                item = entry(entity, topic, now)
-                if item:
-                    groups[str(item["chat_id"])] = item
-            state["cursor"] = idx+1
-            await asyncio.sleep(1)
+        idx = state.get("cursor", 0)
+        topic, query = QUERIES[idx % len(QUERIES)]
+        if state.get("professional_cursor",0) < len(PROFESSIONS):
+            topic, query = PROFESSIONS[state.get("professional_cursor",0)]
+            state["professional_cursor"] = state.get("professional_cursor",0)+1
+        response = await client(SearchRequest(q=query, limit=45))
+        for entity in response.chats:
+            item = entry(entity, topic, now)
+            if item:
+                groups[str(item["chat_id"])] = item
+        state["cursor"] = idx+1
     finally:
         await client.disconnect()
 
@@ -135,20 +133,23 @@ def refresh():
     if not claimed:
         return
     state.pop("error", None)
-    delay = 60
+    delay = 240
     try:
-        asyncio.run(asyncio.wait_for(discover(_load_session(PILOT_OWNER),state,now),35))
+        from neonia_selected_source import selected_search_lock
+        with selected_search_lock(PILOT_OWNER):
+            _find_telegram_wait(PILOT_OWNER, datetime.now(timezone.utc))
+            asyncio.run(asyncio.wait_for(discover(_load_session(PILOT_OWNER),state,now),35))
         prune(state,now)
-        if 0 < state.get("professional_cursor",0) < len(PROFESSIONS):
-            delay = 120
-        elif state["cursor"] % len(QUERIES) == 0:
-            delay = 86400
-        elif len(state["groups"]) >= 120 and state["cursor"] >= 9:
-            delay = 21600
+        if not 0 < state.get("professional_cursor",0) < len(PROFESSIONS):
+            if state["cursor"] % len(QUERIES) == 0:
+                delay = 86400
+            elif len(state["groups"]) >= 120 and state["cursor"] >= 9:
+                delay = 21600
     except FloodWaitError as exc:
         delay = max(900,exc.seconds+60)
         state["error"] = "FloodWait"
         _save_telegram_wait(PILOT_OWNER,exc.seconds)
+        print(f"[DirectorWatch] flood_source=catalog seconds={exc.seconds}", flush=True)
     except Exception as exc:
         delay = 1800
         state["error"] = type(exc).__name__

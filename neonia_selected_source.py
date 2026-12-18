@@ -469,6 +469,12 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
             if pool is None:
                 raise
             wait = max(1,exc.seconds)
+            # Never log request arguments, account names or message contents.
+            method = type(getattr(exc, "request", None)).__name__
+            operation = {"ResolveUsernameRequest":"group_lookup", "GetHistoryRequest":"history",
+                         "GetFullUserRequest":"profile", "GetUsersRequest":"identity",
+                         "GetChannelsRequest":"channel"}.get(method, "group_read")
+            print(f"[DirectorWatch] flood_source={operation} seconds={wait}", flush=True)
             detail["paused"] = True
             detail["reason"] = f"Пауза Telegram · {wait} с"
             break
@@ -573,6 +579,21 @@ async def _additional_public_cards(session, primary, approved, excluded, handles
                    "additional_errors":failures, "additional_found":len(cards)}
 
 
+def _next_public_groups(remaining, scores, now, last_deadline):
+    """Use a smaller first hour and prefer previously productive sources.
+    Preserve the existing topic rotation within each tier, without dropping
+    any queued group or changing the rules for accepting a person.
+    """
+    recovering = isinstance(last_deadline, datetime) and now < last_deadline + timedelta(hours=1)
+    def tier(group):
+        score = scores.get(str(group["chat_id"]), {})
+        last = score.get("last") or {}
+        if last.get("paused") or last.get("failed"):
+            return 2
+        return 0 if score.get("found", 0) > 0 else 1
+    return sorted(remaining, key=tier)[:1 if recovering else 2]
+
+
 def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids=()):
     """Use the same persisted snapshot for the browser and the morning worker."""
     from marketing_audience_chat import approved_neonia_project_portrait
@@ -623,7 +644,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         from neonia_group_catalog import load, rotate, update_scores
         from neonia_pilot_daily import _save_telegram_wait
         from copy import deepcopy
-        _find_telegram_wait(owner_id, now)
+        last_deadline = _find_telegram_wait(owner_id, now)
         if not chat.get("username") or not (approved or {}).get("summary","").strip():
             raise RuntimeError("Нужны открытый источник и утверждённые сегменты аудитории.")
         snapshot = load()
@@ -653,7 +674,7 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         if remaining:
             cards,stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
                 session,0,approved,excluded | {owner_id},handles,min(5,desired_count),
-                followup=True,pool=remaining[:2],commercial=commercial),95))
+                followup=True,pool=_next_public_groups(remaining, scores, now, last_deadline),commercial=commercial),95))
         wait = stats.get("additional_wait",0)
         if wait:
             _save_telegram_wait(owner_id,wait)
@@ -707,7 +728,18 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
 
 @contextmanager
 def selected_search_lock(owner_id, *, scope="partners"):
-    """Serialize a Director pass through validation, reading and presentation."""
+    """Use both existing keys for the Director, including across web and worker."""
+    from neonia_delegation_policy import PILOT_OWNER
+    if owner_id == PILOT_OWNER and scope in ("partners", "stories"):
+        with _scope_lock(owner_id, "partners"), _scope_lock(owner_id, "stories"):
+            yield
+    else:
+        with _scope_lock(owner_id, scope):
+            yield
+
+
+@contextmanager
+def _scope_lock(owner_id, scope):
     lock_id = str(uuid5(NAMESPACE_URL, f"agency-w:neonia-selected-search:{owner_id}:{scope}"))
     token = str(uuid4())
     filters = {"id": f"eq.{lock_id}", "owner_telegram_id": f"eq.{owner_id}",
