@@ -747,28 +747,76 @@ def _extract_response_text(data: dict[str, Any]) -> str:
     return "\n".join(parts).strip()
 
 
+class StoryDraftError(RuntimeError):
+    """Only public, fixed messages may be used here."""
+
+
 def _parse_json_array(text: str) -> list[dict[str, Any]]:
-    cleaned = str(text or "").strip()
-    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"^```(?:json)?\s*", "", text.strip(), flags=re.I)
     cleaned = re.sub(r"\s*```$", "", cleaned)
-    start, end = cleaned.find("["), cleaned.rfind("]")
-    if start < 0 or end <= start:
-        return []
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, list) or not all(isinstance(row, dict) for row in parsed):
+        raise ValueError("invalid story recommendations")
+    return parsed
+
+
+def _partner_story_model(*, diagnostic=False):
+    """Check availability without submitting content or generating a reply."""
+    api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise StoryDraftError("Подготовка комментариев Неоны не настроена.")
+    configured = _secret("TELEGRAM_STORIES_OPENAI_MODEL", "")
+    model = configured or "gpt-5-mini"
     try:
-        parsed = json.loads(cleaned[start : end + 1])
-    except Exception:
-        return []
-    return [x for x in parsed if isinstance(x, dict)] if isinstance(parsed, list) else []
+        response = requests.get(
+            "https://api.openai.com/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=8, allow_redirects=False,
+        )
+        if response.status_code == 401:
+            raise StoryDraftError("OpenAI отклонил авторизацию Неоны.")
+        if response.status_code == 429:
+            raise StoryDraftError("OpenAI временно ограничил запросы. Генерация не запускалась.")
+        if response.status_code != 200:
+            # Restricted projects can allow Responses without listing models.
+            return model, False
+        models = {row["id"] for row in response.json()["data"]}
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return model, False
+    if model in models:
+        return model, True
+    # Only the pinned version of the same default model. Never change pricing
+    # families, explicit model settings, credentials or billing projects.
+    if not configured and "gpt-5-mini-2025-08-07" in models:
+        return "gpt-5-mini-2025-08-07", True
+    if diagnostic and "gpt-5.4-mini" in models:
+        raise StoryDraftError("Модель партнёрского радара недоступна. Модель директора доступна, автоматическое переключение отключено.")
+    raise StoryDraftError("Модель комментариев отсутствует в списке доступных моделей OpenAI.")
 
 
-def _analyze_story_feed(stories: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _draft_failure(exc):
+    if isinstance(exc, StoryDraftError):
+        return str(exc)
+    if isinstance(exc, requests.HTTPError):
+        from neona_story_drafts import _provider_reason
+        return _provider_reason(exc)
+    if isinstance(exc, (requests.Timeout, TimeoutError)):
+        return "Время ожидания OpenAI истекло. Результат запроса неизвестен."
+    if isinstance(exc, requests.RequestException):
+        return "Связь с OpenAI прервалась. Результат запроса неизвестен."
+    return "Неона не получила корректный список комментариев."
+
+
+def _analyze_story_feed(stories: list[dict[str, Any]], *, model: str | None = None) -> list[dict[str, Any]]:
     if not stories:
         return []
 
     api_key = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
     if not api_key:
-        raise TelegramStoriesError("Ключ OpenAI не найден")
+        raise StoryDraftError("Подготовка комментариев Неоны не настроена.")
 
+    if model is None:
+        model, _ = _partner_story_model()
     manifest = []
     content: list[dict[str, Any]] = []
     for idx, item in enumerate(stories, start=1):
@@ -894,25 +942,32 @@ def _analyze_story_feed(stories: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "Content-Type": "application/json",
         },
         json={
-            "model": _secret("TELEGRAM_STORIES_OPENAI_MODEL", "gpt-5-mini") or "gpt-5-mini",
+            "model": model,
             "instructions": system_prompt,
             "input": [{"role": "user", "content": content}],
             "store": False,
         },
-        timeout=180,
+        timeout=180, allow_redirects=False,
     )
     response.raise_for_status()
-    parsed = _parse_json_array(_extract_response_text(response.json()))
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("status", "completed") != "completed":
+        raise ValueError("incomplete story response")
+    parsed = _parse_json_array(_extract_response_text(payload))
 
     recommendations: list[dict[str, Any]] = []
     seen: set[int] = set()
+    valid_rows = 0
     for item in parsed:
+        if not isinstance(item.get("reply"), str):
+            continue
         try:
             index = int(item.get("story_index"))
         except (TypeError, ValueError):
             continue
         if index < 1 or index > len(stories) or index in seen:
             continue
+        valid_rows += 1
         reply = re.sub(r"\s+", " ", str(item.get("reply") or "")).strip()
         if not reply:
             continue
@@ -947,6 +1002,8 @@ def _analyze_story_feed(stories: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # Качество важнее количества: пропущенные моделью Stories НЕ добиваем
     # шаблонными комментариями. Если смыслового повода нет, Неона молчит.
 
+    if parsed and not valid_rows:
+        raise ValueError("invalid story indices")
     recommendations.sort(key=lambda item: int(item.get("story_index") or 0))
     return recommendations
 
@@ -1296,6 +1353,9 @@ def prepare_telegram_stories_radar(
     local_story_keys: set[str] = set()
     recommendations: list[dict[str, Any]] = []
     scanned_stories: list[dict[str, Any]] = []
+    pending = []
+    draft_error = ""
+    model = None
 
     available_people = 0
     skipped_repeats = 0
@@ -1339,16 +1399,26 @@ def prepare_telegram_stories_radar(
                 continue
             local_story_keys.add(key)
             fresh_batch.append(item)
-            _append_story_rotation_event(owner_id, item, "scanned")
 
         if not fresh_batch:
             break
         batch = fresh_batch
         batches += 1
-        scanned_stories.extend(batch)
+        if expanded:
+            batch_recommendations = _delegation_story_recommendations(batch)
+        else:
+            try:
+                if model is None:
+                    model, _ = _partner_story_model()
+                batch_recommendations = _analyze_story_feed(batch, model=model)
+            except (StoryDraftError, requests.RequestException, TimeoutError, ValueError, TypeError) as exc:
+                draft_error = _draft_failure(exc)
+                pending = batch
+                break
 
-        batch_recommendations = (_delegation_story_recommendations(batch)
-                                 if expanded else _analyze_story_feed(batch))
+        scanned_stories.extend(batch)
+        for item in batch:
+            _append_story_rotation_event(owner_id, item, "scanned")
         for item in batch_recommendations:
             if len(recommendations) >= target:
                 break
@@ -1391,6 +1461,8 @@ def prepare_telegram_stories_radar(
 
     return {
         "stories": scanned_stories,
+        "pending": pending,
+        "draft_error": draft_error,
         "recommendations": recommendations,
         "checked": len(scanned_stories),
         "available_people": available_people,
@@ -1413,8 +1485,19 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     if pilot_owner:
         st.caption("Неония проверяет ленту в фоне. Кнопка запускает поиск и подготовку комментариев. Отправку выбираете вы.")
     else:
-        st.caption("Поиск запускается только по кнопке. Сообщения автоматически не отправляются.")
+        st.caption("Кнопка запускает поиск и подготовку ответов через OpenAI. Подготовка может расходовать бюджет. Отправка вручную.")
     if pilot_owner:
+        with st.expander("Диагностика партнёрского радара"):
+            if st.button("Проверить доступ к модели без генерации", key="partner_story_model_check"):
+                try:
+                    _, verified = _partner_story_model(diagnostic=True)
+                except StoryDraftError as exc:
+                    st.warning(str(exc))
+                else:
+                    if verified:
+                        st.success("Модель партнёрского радара есть в списке OpenAI. Генерация не запускалась.")
+                    else:
+                        st.info("Список моделей недоступен. Генерация не запускалась.")
         from neona_story_drafts import StoryPreparationUnavailable, search_and_prepare_replies
         from neonia_pilot_daily import TelegramSearchPaused, _find_telegram_wait, load_story_reply_topics, telegram_pause_notice
         notice = telegram_pause_notice(owner_id)
@@ -1475,16 +1558,18 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                 try:
                     with st.spinner("Неона проходит всю доступную ленту, пропускает повторы и собирает 5 новых авторов..."):
                         result = prepare_telegram_stories_radar(owner_id, target=5)
+                    if result.get("draft_error"):
+                        previous = st.session_state.get(state_key) or {}
+                        result["previous"] = [
+                            item for key in ("recommendations", "previous")
+                            for item in previous.get(key) or []
+                        ]
                     st.session_state[state_key] = result
-                    for item in result.get("recommendations") or []:
-                        contact_id = int(item.get("telegram_id") or 0)
-                        story_id = int(item.get("story_id") or 0)
-                        st.session_state[
-                            f"telegram_story_reply_{owner_id}_{contact_id}_{story_id}"
-                        ] = str(item.get("reply") or "")
                     st.rerun()
-                except Exception as exc:
-                    st.error(f"Не удалось прочитать Stories Telegram: {exc}")
+                except FloodWaitError as exc:
+                    st.warning(f"Telegram ограничил чтение на {exc.seconds} сек.")
+                except Exception:
+                    st.error("Не удалось обновить подборку Stories. Автоматического повтора не будет.")
 
         with cols[1]:
             if isinstance(result, dict) and st.button(
@@ -1510,6 +1595,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         item for item in result.get("recommendations") or []
         if (int(item["telegram_id"]), int(item["story_id"])) not in dismissed
     ]
+    pending = []
+    previous = []
     if pilot_owner:
         from neona_story_delivery import send_story_reply
         from neona_story_drafts import daily_story_comment_totals, present_story_selection
@@ -1533,19 +1620,41 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             st.info("Готовых комментариев пока нет.")
             return
     else:
+        now = datetime.now(UTC)
+        seen = set()
+
+        def active(item):
+            key = int(item["telegram_id"]), int(item["story_id"])
+            expires = _parse_iso_datetime(item.get("expire_date"))
+            if key in seen or key in dismissed or expires is None or expires <= now:
+                return False
+            seen.add(key)
+            return True
+
+        recommendations = [item for item in recommendations if active(item)]
+        if result.get("draft_error"):
+            st.warning("Stories получены из Telegram. Подготовка ответов остановлена. "
+                       + result["draft_error"] + " Автоматического повтора не будет.")
+            previous = [item for item in result.get("previous", []) if active(item)]
+            pending = [item for item in result.get("pending", []) if active(item)]
         with st.container(border=True):
             st.markdown("#### 📊 Статистика Stories")
             m1, m2, m3, m4 = st.columns(4)
             m1.metric("Активных авторов", int(result.get("available_people") or 0))
             m2.metric("Повторов пропущено", int(result.get("skipped_repeats") or 0))
             m3.metric("Новых просмотрено", int(result.get("checked", len(stories))))
-            m4.metric("Сегодня", f"{len(recommendations)}/{int(result.get('target') or DAILY_STORY_TARGET)}")
+            m4.metric("В этой подборке", f"{len(recommendations)}/{int(result.get('target') or DAILY_STORY_TARGET)}")
         _render_recent_story_reply_history(owner_id)
-        if not recommendations:
-            st.info("Пока нет Stories с достаточным контекстом для ответа.")
+        if not (recommendations or pending or previous):
+            st.info("Пока нет актуальных Stories для ответа.")
             return
 
-    for item in recommendations:
+    for item in recommendations + previous + pending:
+        if previous and item is previous[0]:
+            st.markdown("#### Из прошлой подборки")
+        if pending and item is pending[0]:
+            st.markdown("#### Stories без комментария Неоны")
+            st.caption("Можно написать свой ответ. Эти Stories не засчитаны как готовые.")
         idx = int(item.get("story_index") or 0)
         name = str(item.get("name") or "Telegram-контакт")
         username = str(item.get("username") or "").strip()
@@ -1619,7 +1728,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                                 st.warning("Ответ отправлен. Подключение Неоны не подтверждено.")
                 continue
 
-            if result.get("delegation_core_version") is not None:
+            if item in pending or result.get("delegation_core_version") is not None:
                 st.markdown("**Ваш ответ на Story:**")
             else:
                 st.markdown("**Ответ Неоны:**")
@@ -1680,11 +1789,8 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                             "Готово. Неона подключена к продолжению этого диалога."
                         )
                         st.rerun()
-                    except Exception as exc:
-                        st.error(
-                            "Не удалось зарегистрировать ответ на Story для Неоны: "
-                            + str(exc)
-                        )
+                    except Exception:
+                        st.error("Подключение Неоны не подтверждено. Повторно отправлять ответ не нужно.")
 
     if not pilot_owner:
         st.caption("Неона продолжает общение после подтверждённого ответа на Story.")
