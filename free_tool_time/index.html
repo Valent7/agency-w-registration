@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ru">
-<head>
+<head><meta name="referrer" content="strict-origin">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Куда уходит ваше время? — Агентство W</title>
@@ -44,7 +44,7 @@
       <div class="field"><div class="row"><label for="r">Другие повторяющиеся задачи</label><input id="r" type="number" min="0" max="100" step="0.5" value="2"></div><div class="hint">часов в неделю</div></div>
       <button class="calc" type="submit">⏱ Рассчитать моё время</button>
     </form>
-    <section id="result" class="result" aria-live="polite">
+    <section id="result" class="result" aria-live="polite"><label style="display:flex;gap:10px;align-items:center;font:15px/1.5 system-ui;text-align:left;margin-bottom:16px"><input type="checkbox" autocomplete="off" id="share-calc" style="width:19px;height:19px;flex:none">При отправке вопроса передать Неоне часы по задачам и итог для разбора. Без галочки расчёт останется в браузере.</label>
       <div>На рутинные задачи у вас уходит примерно</div>
       <div class="big"><span id="monthly">0</span> часа</div>
       <p>в месяц — около <b><span id="days">0</span> полного рабочего дня</b>.</p>
@@ -57,10 +57,10 @@
       </div>
       <a class="cta" href="https://vk.ru/club241237638">Узнать об Агентстве W</a>
     </section>
-    <div class="foot"><b>Агентство W</b> · Мы возвращаем человеку время</div>
+    <div class="foot"><b>Агентство W</b> · Мы возвращаем человеку время<div data-w-legal style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px 18px;padding:18px 12px 85px;line-height:1.55;font:15px/1.55 system-ui,sans-serif"><a style="color:#f3ce88" href="/privacy.html#owner">Владелец · Impressum</a><a style="color:#f3ce88" href="/privacy.html#privacy">Конфиденциальность</a><a style="color:#f3ce88" href="/privacy.html#terms">Условия использования</a><a style="color:#f3ce88" href="/privacy.html#cookies">Cookies</a><a style="color:#f3ce88" href="/privacy.html#de">Deutsch</a></div></div>
   </main>
   <script>
-    (()=>{const ids=["m","c","s","a","r"];const form=document.getElementById("calc");const result=document.getElementById("result");const num=id=>{const n=Number(document.getElementById(id).value);return Number.isFinite(n)?Math.max(0,Math.min(100,n)):0};form.addEventListener("submit",e=>{e.preventDefault();const weekly=ids.reduce((x,id)=>x+num(id),0);const monthly=weekly*4.33;const days=monthly/8;const saved=monthly*.5;document.getElementById("monthly").textContent=monthly.toFixed(1).replace(".0","");document.getElementById("days").textContent=days.toFixed(1).replace(".0","");document.getElementById("saved").textContent=saved.toFixed(1).replace(".0","");document.getElementById("message").textContent=monthly<15?"Рутины пока немного, но даже несколько освобождённых часов можно вернуть жизни.":monthly<40?"Это уже заметная часть месяца. Есть смысл посмотреть, что можно делегировать.":"Это серьёзный ресурс времени. Значительную часть повторяющейся работы уже можно передать цифровым сотрудникам.";result.style.display="block";result.scrollIntoView({behavior:"smooth",block:"start"})})})();
+    (()=>{const ids=["m","c","s","a","r"];const form=document.getElementById("calc");const result=document.getElementById("result");form.addEventListener("input",()=>{document.getElementById("share-calc").checked=false;result.style.display="none"});const num=id=>{const n=Number(document.getElementById(id).value);return Number.isFinite(n)?Math.max(0,Math.min(100,n)):0};form.addEventListener("submit",e=>{e.preventDefault();document.getElementById("share-calc").checked=false;const weekly=ids.reduce((x,id)=>x+num(id),0);const monthly=weekly*4.33;const days=monthly/8;const saved=monthly*.5;document.getElementById("monthly").textContent=monthly.toFixed(1).replace(".0","");document.getElementById("days").textContent=days.toFixed(1).replace(".0","");document.getElementById("saved").textContent=saved.toFixed(1).replace(".0","");document.getElementById("message").textContent=monthly<15?"Рутины пока немного, но даже несколько освобождённых часов можно вернуть жизни.":monthly<40?"Это уже заметная часть месяца. Есть смысл посмотреть, что можно делегировать.":"Это серьёзный ресурс времени. Значительную часть повторяющейся работы уже можно передать цифровым сотрудникам.";result.style.display="block";result.scrollIntoView({behavior:"smooth",block:"start"})})})();
   </script>
   <script>
     // Preserve the inviting partner while readers move between public tools.
@@ -71,6 +71,6 @@
       if(link){const u=new URL(link.href);u.searchParams.set('ref',ref);link.href=u.toString();}
     })();
   </script>
-  <script src="neona-chat.js" defer></script>
+  <script src="neona-chat.js?v=privacy2" defer></script>
 </body>
 </html>
