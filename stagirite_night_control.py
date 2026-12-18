@@ -382,6 +382,11 @@ def worker_forever(poll_seconds=60):
             except Exception as exc:
                 print(f"[StagiriteMorning] access_failure={type(exc).__name__}", flush=True)
             try:
+                from neona_touch_watch import tick as touch_tick
+                touch_tick()
+            except Exception as exc:
+                print(f"[TouchWatch] error={type(exc).__name__}",flush=True)
+            try:
                 from neonia_topup import director_tick
                 director_tick()
             except Exception as exc:
