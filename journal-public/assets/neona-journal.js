@@ -8,7 +8,7 @@
   var API = 'https://instagram-webhook-zeuv.onrender.com/public/neona/chat';
   var IDENTITY = 'https://instagram-webhook-zeuv.onrender.com/public/neona/identity';
   var APPOINTMENT = 'https://instagram-webhook-zeuv.onrender.com/public/neona/appointment';
-  var PRIVACY = 'https://instagram-webhook-zeuv.onrender.com/public/neona/privacy';
+  var PRIVACY = '/privacy.html#chat';
   var VOICE = 'https://instagram-webhook-zeuv.onrender.com/public/neona/voice';
   var MAIL = 'mailto:polesski.immobilien@gmail.com?subject=' + encodeURIComponent('Вопрос после знакомства с Агентством W');
   var history = [];
@@ -35,7 +35,8 @@
   }
   function calculatedTime() {
     var result = document.getElementById('result');
-    if (!result || result.style.display !== 'block') return null;
+    var share=document.getElementById('share-calc');
+    if (!share || !share.checked || !result || result.style.display !== 'block') return null;
     var fields = ['m','c','s','a','r'];
     var weekly = 0, max = -1, title = '', tasks = [];
     fields.forEach(function(id){
@@ -214,7 +215,7 @@
     var consent = node('label', 'neona-consent');
     var check = node('input');
     check.type = 'checkbox'; check.required = true;
-    consent.append(check, node('span', '', 'Разрешаю передать текст или голос ИИ для ответа.'));
+    consent.append(check, node('span', '', 'Разрешаю передать вопрос, контекст беседы и при записи голос в OpenAI для ответа и расшифровки.'));
     var voiceRow=node('div','neona-voice-row');
     var mic=node('button','neona-mic','🎙 Голос');
     mic.type='button';mic.setAttribute('aria-label','Записать голосовой вопрос Неоне');
@@ -275,9 +276,21 @@
     selectField('format','Формат встречи',[['Zoom','Zoom'],['Telegram','Telegram'],['WhatsApp','WhatsApp']],'Zoom');
     var meetingConsent=node('label','neona-consent');
     var consentCheck=node('input');consentCheck.type='checkbox';consentCheck.required=true;
-    meetingConsent.append(consentCheck,node('span','','Разрешаю использовать имя и email для организации встречи.'));
+    meetingConsent.append(consentCheck,node('span','','Разрешаю проверить время и после подтверждения передать имя, email и детали встречи пригласившему для записи в календарь.'));
     form.prepend(fields.date.parentElement,fields.time.parentElement,fields.timezone.parentElement,fields.format.parentElement);
     form.appendChild(meetingConsent);
+    function privacyLink(hash,title){
+      var link=node('a','',title);
+      link.href='/privacy.html#'+hash;
+      link.target='_blank';link.rel='noopener noreferrer';
+      link.style.cssText='display:block;font:13px/1.5 system-ui;color:#155578;text-decoration:underline;margin-bottom:5px';
+      return link;
+    }
+    form.appendChild(privacyLink('meeting','Кто получит данные и как отменить встречу'));
+    consent.after(privacyLink('chat','Обработка данных и отзыв согласия'));
+    check.addEventListener('change',function(){
+      if(!check.checked && cancelActiveVoice)cancelActiveVoice();
+    });
     var meetingStatus=node('p','neona-error');meetingStatus.setAttribute('role','status');
     var checkButton=node('button','','Проверить время');checkButton.type='submit';
     var confirmButton=node('button','','Подтвердить запись');confirmButton.type='button';confirmButton.hidden=true;
@@ -348,9 +361,11 @@
       mic.disabled=true;
       try{
         await ensureIdentity();
+        if(!check.checked){finishVoiceUi();return;}
         stream=await navigator.mediaDevices.getUserMedia({
           audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}
         });
+        if(!check.checked){stopTracks();finishVoiceUi();return;}
         // A tab can be closed while a permission prompt is still open.
         if(ui.panel.hidden){stopTracks();finishVoiceUi();return;}
         cancelled=false;
@@ -364,7 +379,7 @@
         recorder.onstop=async function(){
           stopTracks();
           recorder=null;
-          if(cancelled){voiceState('Запись отменена.');finishVoiceUi();return;}
+          if(cancelled||!check.checked){voiceState('Запись отменена.');finishVoiceUi();return;}
           var blob=new Blob(chunks,{type:mime});
           chunks=[];
           if(blob.size<512||blob.size>1500000){
@@ -442,6 +457,7 @@
       confirmButton.hidden=true;offer='';
       try {
         await ensureIdentity();
+        if(!consentCheck.checked){meetingStatus.textContent='Согласие отозвано.';return;}
         var payload={action:'check',session:session,form:{
           name:fields.name.value.trim(),email:fields.email.value.trim(),
           date:fields.date.value,time:fields.time.value,
@@ -464,6 +480,7 @@
       confirmButton.disabled=true;meetingStatus.textContent='Записываю встречу...';
       try{
         await ensureIdentity();
+        if(!consentCheck.checked){meetingStatus.textContent='Согласие отозвано.';return;}
         var response=await fetch(APPOINTMENT,{method:'POST',mode:'cors',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'confirm',session:session,offer:offer,consent:true})});
         var data=await response.json();
         if(!response.ok||!data.booked)throw Error(data.error||'Нет подтверждения календаря.');
@@ -510,6 +527,7 @@
       var response;
       try {
         await ensureIdentity();
+        if(!ui.consent.checked){ui.input.value=msg;return;}
         response=await fetch(API,{method:'POST',mode:'cors',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({
           message:msg,history:context,session:session,ref:referralCode(),calc:calculatedTime()
         }),signal:ctrl.signal});
