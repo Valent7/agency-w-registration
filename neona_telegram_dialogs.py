@@ -923,7 +923,7 @@ def reopen_last_incoming_for_retry(
     return last_id
 
 
-def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at, details):
+def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at, details, *, guard=None):
     """Advance the Telegram fence while retaining state and existing refusals."""
     message_id = int(message_id)
     if message_id <= 0 or not sent_at:
@@ -933,6 +933,8 @@ def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at,
     identity = {"owner_telegram_id": int(owner_id), "contact_telegram_id": int(contact_id)}
     state = _dialog_state(config, owner_id, contact_id)
     previous = dict((state or {}).get("context") or {})
+    if guard is not None:
+        guard(state)
     if int(previous.get("confirmed_outbound_id") or 0) >= message_id:
         return
     context = {
@@ -962,8 +964,17 @@ def register_confirmed_telegram_touch(owner_id, contact_id, message_id, sent_at,
             json={**identity, **payload}, timeout=20,
         )
     response.raise_for_status()
-    if len(response.json()) != 1:
+    rows = response.json()
+    if len(rows) != 1:
         raise DialogError("Состояние диалога изменилось. Подключение не подтверждено.")
+    if guard is not None:
+        stored = rows[0]
+        saved = stored.get("context") or {}
+        if (any(str(stored.get(k)) != str(v) for k, v in identity.items())
+                or saved.get("confirmed_outbound_id") != message_id
+                or saved.get("story_id") != details.get("story_id")
+                or saved.get("telegram_followup_mode") != "allowed"):
+            raise DialogError("Подтверждение диалога не сохранилось.")
 
 
 def _telegram_followup_closed(state):

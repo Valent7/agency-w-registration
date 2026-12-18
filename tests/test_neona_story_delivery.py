@@ -59,15 +59,18 @@ class StoryDeliveryTest(unittest.TestCase):
     def test_old_text_match_cannot_confirm_current_story(self, _session):
         old = SimpleNamespace(id=20, out=True, message="Совпадает", reply_to=SimpleNamespace(story_id=87),
                               date=self.now-timedelta(days=60))
+        old.peer_id = old.reply_to.peer = SimpleNamespace(user_id=456)
         async def history(*args, **kwargs):
             yield old
         client = AsyncMock()
         client.is_user_authorized.return_value = True
         client.iter_messages = history
-        with patch.object(ui, "TelegramClient", return_value=client), \
+        client.get_me.return_value = SimpleNamespace(id=1)
+        client.get_input_entity.return_value = SimpleNamespace(user_id=456)
+        with patch.object(pilot, "_find_telegram_wait"), patch.object(ui, "TelegramClient", return_value=client), \
              patch.object(ui, "_load_session", return_value=""), patch.object(ui, "_api_credentials", return_value=(1, "key")):
-            with self.assertRaises(ui.TelegramStoriesError):
-                asyncio.run(ui._confirmed_story_reply_cursor(1, 456, 87, "Совпадает", self.now))
+            with self.assertRaises(ui.ConfirmationProblem):
+                asyncio.run(ui._confirmed_story_reply_cursor(1, 456, 87, "Совпадает", self.now, "story_author"))
 
     def test_unapproved_or_unfunded_preparation_makes_no_paid_calls(self):
         for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({}, None)),
@@ -100,7 +103,7 @@ class StoryDeliveryTest(unittest.TestCase):
         with patch.object(pilot, "load_story_reply_topics", side_effect=TimeoutError):
             app.run()
         self.assertFalse(app.exception)
-        self.assertEqual([button.label for button in app.button], ["Найти 5 Stories"])
+        self.assertEqual([button.label for button in app.button], ["Проверить доступ к модели без генерации", "Найти 5 Stories"])
         self.assertIn("TimeoutError", app.error[0].value)
 
     def test_manual_radar_displays_persisted_draft_after_next_story_fails(self):
@@ -154,9 +157,9 @@ class StoryDeliveryTest(unittest.TestCase):
              patch.object(drafts.storage, "_decrypt_json", side_effect=lambda value: value), \
              patch.object(delivery, "send_story_reply", AsyncMock()) as send:
             app.run()
-            controls = ["Найти 5 Stories"]
+            controls = ["Проверить доступ к модели без генерации", "Найти 5 Stories"]
             self.assertEqual([button.label for button in app.button], controls)
-            app.button[0].click().run()
+            app.button[1].click().run()
             self.assertFalse(app.exception)
             search.assert_awaited_once()
             self.assertEqual(app.text_area[0].value, "Поздравляю с открытием клуба!")
@@ -243,7 +246,7 @@ def test_budget_block_preserves_pending_stories_without_empty_cards():
     with patch.object(pilot, "load_story_reply_topics", return_value={"recommendations": [story]}), \
          patch.object(drafts, "_story_set", return_value=([story], {})):
         app.run()
-        assert [button.label for button in app.button] == ["Найти 5 Stories"]
+        assert [button.label for button in app.button] == ["Проверить доступ к модели без генерации", "Найти 5 Stories"]
         assert not app.text_area and not app.exception
 
     with patch("neonia_selected_source.selected_search_lock", return_value=nullcontext()), \

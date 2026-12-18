@@ -31,6 +31,7 @@ from telethon.tl.functions.stories import GetAllStoriesRequest
 from neonia_delegation_policy import delegation_proof, read_owner_policy
 from neona_telegram_dialogs import initialize_dialog_after_story_reply
 from workspace_persistence import persist_workspace_if_changed
+from partner_story_confirmation import ConfirmationProblem, check_state, check_workspace, recent_choices, verify
 
 UTC = timezone.utc
 DAILY_STORY_TARGET = 5
@@ -1030,71 +1031,21 @@ async def _confirmed_story_reply_cursor(
     story_id: int,
     expected_text: str,
     story_date: datetime,
-) -> tuple[int, int]:
-    """Resolve the ACTUAL sent Story reply and the incoming baseline before it.
-
-    Never guess an outgoing id. Otherwise Neona can mistake a Story reply
-    for a manual owner takeover or accidentally skip an incoming response.
-    """
-    session_string = _load_session(int(owner_id))
-    api_id, api_hash = _api_credentials()
-    client = TelegramClient(StringSession(session_string), api_id, api_hash)
-    await client.connect()
+    username: str = "",
+) -> tuple[int, str]:
+    from neonia_pilot_daily import _find_telegram_wait, _save_telegram_wait
+    _find_telegram_wait(owner_id, datetime.now(UTC))
+    client = TelegramClient(
+        StringSession(_load_session(owner_id)), *_api_credentials(), receive_updates=False,
+        flood_sleep_threshold=0, request_retries=0, connection_retries=0, auto_reconnect=False,
+    )
     try:
-        if not await client.is_user_authorized():
-            raise TelegramStoriesError("Telegram-сессия больше не авторизована")
-        entity = await client.get_entity(int(contact_id))
-        messages = [
-            message
-            async for message in client.iter_messages(entity, limit=100)
-        ]
-        story_matches = []
-        expected_normalized = " ".join(str(expected_text or "").split())
-        expected_compact = re.sub(
-            r"[\W_]+", "", expected_normalized.casefold(), flags=re.UNICODE
-        )
-        for message in messages:
-            if not bool(getattr(message, "out", False)):
-                continue
-            reply_header = getattr(message, "reply_to", None)
-            # Telegram represents Story replies as MessageReplyStoryHeader,
-            # where the current schema exposes the id as `story_id`.
-            # Keep the legacy attribute as a compatibility fallback.
-            linked_story = int(
-                getattr(reply_header, "story_id", 0)
-                or getattr(reply_header, "reply_to_story_id", 0)
-                or 0
-            )
-            outgoing_text = " ".join(
-                str(getattr(message, "message", "") or "").split()
-            )
-            outgoing_compact = re.sub(
-                r"[\W_]+", "", outgoing_text.casefold(), flags=re.UNICODE
-            )
-            message_date = getattr(message, "date", None)
-            if (story_id > 0 and linked_story == story_id and expected_compact
-                    and outgoing_compact == expected_compact
-                    and message_date is not None and message_date >= story_date):
-                story_matches.append(message)
-
-        matched = story_matches
-        if not matched:
-            raise TelegramStoriesError(
-                "Не удалось подтвердить отправленное сообщение в этом чате. "
-                "Проверьте отправку в Telegram и повторите регистрацию."
-            )
-        sent = max(matched, key=lambda msg: int(msg.id))
-        sent_id = int(sent.id)
-        baseline = max(
-            (
-                int(message.id)
-                for message in messages
-                if not bool(getattr(message, "out", False))
-                and int(message.id) < sent_id
-            ),
-            default=0,
-        )
-        return baseline, sent_id
+        await client.connect()
+        return await verify(client, owner_id, contact_id, story_id, expected_text, story_date, username)
+    except FloodWaitError as exc:
+        _save_telegram_wait(owner_id, exc.seconds)
+        print("[StoryConfirm] flood_source=manual_story_confirmation", flush=True)
+        raise
     finally:
         await client.disconnect()
 
@@ -1104,6 +1055,7 @@ def _register_story_reply_for_neona(
     item: dict[str, Any],
     *,
     receipt: dict[str, Any] | None = None,
+    manual_text: str | None = None,
 ) -> None:
     """Подключает диалог только после подтверждения Telegram."""
     contact_id = int(item.get("telegram_id") or 0)
@@ -1115,12 +1067,30 @@ def _register_story_reply_for_neona(
     draft_text = str(st.session_state.get(reply_key, item.get("reply") or ""))
     if receipt is None:
         story_date = _parse_iso_datetime(item.get("date"))
+        if manual_text is not None:
+            draft_text = manual_text
         if not draft_text.strip() or story_date is None:
-            raise TelegramStoriesError("Введите отправленный текст ответа на эту Story.")
-        _, story_reply_message_id = _run(
-            _confirmed_story_reply_cursor(owner_id, contact_id, story_id, draft_text, story_date)
+            raise ConfirmationProblem("Для проверки нужен отправленный текст и дата Story.")
+        from neona_telegram_dialogs import _dialog_state, load_config, register_confirmed_telegram_touch
+        check_workspace(owner_id, contact_id, story_id)
+        check_state(_dialog_state(load_config(), owner_id, contact_id), contact_id, story_id)
+        story_reply_message_id, sent_at = _run(
+            _confirmed_story_reply_cursor(owner_id, contact_id, story_id, draft_text, story_date,
+                                          str(item.get("username") or ""))
         )
-        sent_at = datetime.now(UTC).isoformat()
+
+        def protect(state):
+            check_workspace(owner_id, contact_id, story_id)
+            check_state(state, contact_id, story_id, story_reply_message_id)
+
+        register_confirmed_telegram_touch(
+            owner_id, contact_id, story_reply_message_id, sent_at,
+            {"story_id": story_id, "story_reply_message_id": story_reply_message_id,
+             "story_reply_text": draft_text.strip()[:3000], "story_reply_sent_at": sent_at,
+             "recipient_name": str(item.get("name") or "Telegram-контакт"),
+             "activated_by": "telegram_story_reply"},
+            guard=protect,
+        )
     else:
         if receipt["recipient"] != contact_id or receipt["story_id"] != story_id:
             raise TelegramStoriesError("Квитанция относится к другой Story.")
@@ -1128,21 +1098,21 @@ def _register_story_reply_for_neona(
         draft_text = _decrypt_json(receipt["encrypted_text"])["text"]
         story_reply_message_id = int(receipt["message_id"])
         sent_at = receipt["sent_at"]
-    # Telegram message IDs are increasing within a dialog. Starting at the
-    # verified outgoing ID excludes every earlier incoming, including gaps
-    # that were not visible in the history page.
-    baseline_incoming_id = story_reply_message_id
+        # Telegram message IDs are increasing within a dialog. Starting at the
+        # verified outgoing ID excludes every earlier incoming, including gaps
+        # that were not visible in the history page.
+        baseline_incoming_id = story_reply_message_id
 
-    initialize_dialog_after_story_reply(
-        int(owner_id),
-        contact_id,
-        baseline_incoming_id=baseline_incoming_id,
-        sent_at=sent_at,
-        story_id=story_id,
-        recipient_name=str(item.get("name") or "Telegram-контакт"),
-        story_reply_message_id=story_reply_message_id,
-        story_reply_text=draft_text,
-    )
+        initialize_dialog_after_story_reply(
+            int(owner_id),
+            contact_id,
+            baseline_incoming_id=baseline_incoming_id,
+            sent_at=sent_at,
+            story_id=story_id,
+            recipient_name=str(item.get("name") or "Telegram-контакт"),
+            story_reply_message_id=story_reply_message_id,
+            story_reply_text=draft_text,
+        )
 
     # Неона-worker берёт разрешённые диалоги из рабочего sent_log.
     # Для Story используем отдельный kind и story_sent_at. Поле sent_at оставляем
@@ -1180,7 +1150,63 @@ def _register_story_reply_for_neona(
         item,
         "replied",
     )
-    persist_workspace_if_changed(int(owner_id), force=True)
+    try:
+        saved = persist_workspace_if_changed(int(owner_id), force=True)
+    except Exception:
+        if receipt is not None:
+            raise
+        saved = False
+    if not saved and receipt is None:
+        raise ConfirmationProblem("Подтверждение сохранено в диалоге. Журнал кабинета пока не обновился.")
+
+
+def _confirm_manual_story(owner_id, item, text):
+    from neonia_pilot_daily import TelegramSearchPaused, telegram_pause_notice
+    try:
+        _register_story_reply_for_neona(owner_id, item, manual_text=text)
+    except ConfirmationProblem as exc:
+        st.warning(str(exc) + " Повторно отправлять ответ не нужно.")
+    except (TelegramSearchPaused, FloodWaitError):
+        st.warning((telegram_pause_notice(owner_id) or "Telegram приостановил проверку.")
+                   + " Повторно отправлять ответ не нужно.")
+    except Exception as exc:
+        print(f"[StoryConfirm] status=unconfirmed error_type={type(exc).__name__}", flush=True)
+        st.error("Проверку завершить не удалось. Повторно отправлять ответ не нужно.")
+    else:
+        print("[StoryConfirm] status=verified", flush=True)
+        st.session_state[f"story_confirmation_notice_{owner_id}"] = True
+        st.rerun()
+
+
+def _render_manual_history(owner_id):
+    from zoneinfo import ZoneInfo
+    if st.session_state.pop(f"story_confirmation_notice_{owner_id}", False):
+        st.success("Ответ подтверждён в Telegram. Неона учитывает только новые входящие после него.")
+    choices = recent_choices(
+        _story_rotation_history(owner_id),
+        st.session_state.get(f"neona_first_message_sent_log_{owner_id}") or [], datetime.now(UTC),
+    )
+    if not choices:
+        return
+    with st.expander("Уже ответили в Telegram? Подтвердить за последние сутки"):
+        st.caption("Выберите автора из недавних подборок. Проверка не отправляет сообщений.")
+        by_pair = {(int(row["telegram_id"]), int(row["story_id"])): row for row in choices}
+
+        def label(pair):
+            item = by_pair[pair]
+            stamp = _parse_iso_datetime(item["date"]).astimezone(ZoneInfo("Europe/Berlin"))
+            return f"{item.get('name') or 'Telegram'} · показано {stamp:%d.%m %H:%M} · Story {item['story_id']}"
+
+        index = st.selectbox("Автор и Story", list(by_pair), index=None,
+                             placeholder="Выберите Story", format_func=label,
+                             key=f"story_confirm_choice_{owner_id}")
+        if index not in by_pair:
+            return
+        item = by_pair[index]
+        key = f"manual_story_{owner_id}_{item['telegram_id']}_{item['story_id']}"
+        text = st.text_area("Точный текст уже отправленного ответа", key=key, max_chars=3000)
+        if st.button("Проверить отправленный ответ", key=key + "_check", disabled=not text.strip()):
+            _confirm_manual_story(owner_id, item, text)
 
 
 async def _hydrate_missing_story_reply_texts(
@@ -1197,12 +1223,13 @@ async def _hydrate_missing_story_reply_texts(
     if not missing:
         return items
 
-    session_string = _load_session(int(owner_id))
-    api_id, api_hash = _api_credentials()
-    client = TelegramClient(StringSession(session_string), api_id, api_hash)
-    await client.connect()
+    from neonia_pilot_daily import _find_telegram_wait, _save_telegram_wait
+    _find_telegram_wait(owner_id, datetime.now(UTC))
+    client = TelegramClient(StringSession(_load_session(owner_id)), *_api_credentials(),
+                            receive_updates=False, flood_sleep_threshold=0, request_retries=0)
     try:
-        if not await client.is_user_authorized():
+        await client.connect()
+        if not await client.is_user_authorized() or (await client.get_me()).id != owner_id:
             return items
         for item in missing[:10]:
             try:
@@ -1215,8 +1242,13 @@ async def _hydrate_missing_story_reply_texts(
                     item["reply_text"] = str(
                         getattr(message, "message", "") or ""
                     ).strip()
+            except FloodWaitError:
+                raise
             except Exception:
                 continue
+    except FloodWaitError as exc:
+        _save_telegram_wait(owner_id, exc.seconds)
+        print("[StoryConfirm] flood_source=reply_history", flush=True)
     finally:
         await client.disconnect()
     return items
@@ -1347,6 +1379,7 @@ def prepare_telegram_stories_radar(
     target = max(1, min(10, int(target or DAILY_STORY_TARGET)))
     policy = read_owner_policy(owner_id)
     expanded = policy is not None
+    from neonia_pilot_daily import _find_telegram_wait
 
     permanent_story_keys, cooldown_authors = (
         _story_rotation_exclusions(owner_id)
@@ -1363,6 +1396,7 @@ def prepare_telegram_stories_radar(
     batches = 0
 
     while len(recommendations) < target:
+        _find_telegram_wait(owner_id, datetime.now(UTC))
         excluded_keys = permanent_story_keys | local_story_keys
         feed = _run(
             fetch_telegram_story_feed(
@@ -1552,6 +1586,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         )
 
     if not pilot_owner:
+        _render_manual_history(owner_id)
         cols = st.columns([2.2, 1])
         with cols[0]:
             if st.button(
@@ -1572,9 +1607,13 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                     st.session_state[state_key] = result
                     st.rerun()
                 except FloodWaitError as exc:
+                    from neonia_pilot_daily import _save_telegram_wait
+                    _save_telegram_wait(owner_id, exc.seconds)
+                    print("[StoryConfirm] flood_source=partner_feed", flush=True)
                     st.warning(f"Telegram ограничил чтение на {exc.seconds} сек.")
                 except Exception:
-                    st.error("Не удалось обновить подборку Stories. Автоматического повтора не будет.")
+                    from neonia_pilot_daily import telegram_pause_notice
+                    st.error(telegram_pause_notice(owner_id) or "Не удалось обновить подборку Stories. Автоматического повтора не будет.")
 
         with cols[1]:
             if isinstance(result, dict) and st.button(
@@ -1759,26 +1798,19 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                     and str(event.get("kind") or "") == "story_reply"
                     and int(event.get("telegram_id") or 0) == contact_id
                     and int(event.get("story_id") or 0) == story_id
+                    and int(event.get("message_id") or 0) > 0 and event.get("story_sent_at")
                     for event in current_sent_log
                 )
                 if registered_from_log:
                     st.session_state[registered_key] = True
 
             if st.session_state.get(registered_key):
-                st.success(
-                    "✅ Ответ на Story отмечен как отправленный. Неона ждёт новый "
-                    "входящий ответ этого человека и продолжит диалог сама."
-                )
-                st.caption(
-                    "Если человек попросит материал или согласится посмотреть пример, "
-                    "Неона сможет дать ссылку на Telegram-канал Агентства W. "
-                    "Сама напоминать «посмотрели?» она не будет."
-                )
+                st.success("Ответ на эту Story уже зарегистрирован. Повторно отправлять его не нужно.")
             else:
                 st.caption(
-                    "Сначала отправьте этот ответ человеку вручную в Telegram, затем "
-                    "нажмите кнопку ниже. Это подключит Неону только к НОВЫМ ответам "
-                    "человека и не затронет старую переписку."
+                    "Кнопка только проверяет уже отправленный ответ на эту Story. "
+                    "Если вы меняли текст в Telegram, вставьте сюда отправленный вариант. "
+                    "Если уже ответили, повторно не отправляйте."
                 )
                 if st.button(
                     "Подтвердить ответ, отправленный в Telegram",
@@ -1787,15 +1819,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
                     type="primary",
                     use_container_width=True,
                 ):
-                    try:
-                        _register_story_reply_for_neona(owner_id, item)
-                        st.session_state[registered_key] = True
-                        st.success(
-                            "Готово. Неона подключена к продолжению этого диалога."
-                        )
-                        st.rerun()
-                    except Exception:
-                        st.error("Подключение Неоны не подтверждено. Повторно отправлять ответ не нужно.")
+                    _confirm_manual_story(owner_id, item, st.session_state[reply_key])
 
     if not pilot_owner:
         st.caption("Неона продолжает общение после подтверждённого ответа на Story.")
