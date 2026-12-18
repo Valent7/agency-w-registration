@@ -4,38 +4,53 @@
  */
 (function () {
   "use strict";
-  const current = new URL(window.location.href);
-  const rawCode = current.searchParams.get("ref") || "";
-  const code = /^W[1-9][0-9]{4,14}$/.test(rawCode) ? rawCode : "";
-
-  // Preserve referral attribution when the reader follows another journal page.
-  // Do not attach the code to external sites or tracking links.
-  if (code) {
-    // Keep the inviting partner when a reader moves to the free calculator.
-    document.addEventListener("click",function(event){
-      const anchor=event.target.closest && event.target.closest("a[href]");
-      if(!anchor)return;
-      let destination;
-      try{destination=new URL(anchor.href,window.location.href);}catch(_){return;}
-      if(destination.origin==="https://agency-w-time.onrender.com"){
-        if(!destination.searchParams.has("ref")){
-          destination.searchParams.set("ref",code);
-          anchor.href=destination.toString();
-        }
-      }
-    },true);
-    document.addEventListener("click", function (event) {
-      const link = event.target.closest && event.target.closest("a[href]");
-      if (!link) return;
-      const destination = new URL(link.href, window.location.href);
-      if (destination.origin !== current.origin) return;
-      if (!destination.searchParams.has("ref")) {
-        destination.searchParams.set("ref", code);
-        link.href = destination.href;
-      }
-    }, true);
+  // Bind the invitation to the link itself, including new tabs and dynamic article cards.
+  const current = new URL(location.href);
+  const values = current.searchParams.getAll('ref');
+  const code = values.length === 1 && /^W[1-9][0-9]{4,14}$/.test(values[0]) ? values[0] : '';
+  const route = values.length ? code || 'invalid' : '';
+  if (values.length && !code) {
+    current.searchParams.set('ref','invalid');
+    history.replaceState(history.state,'',current.href);
   }
-
+  // An untagged visit to the journal is the director's own invitation.
+  try { sessionStorage.removeItem('agency-w-neona-ref'); } catch (_) {}
+  function bindLink(a) {
+    if (!route || !a || !a.hasAttribute('href')) return;
+    let target;
+    try { target = new URL(a.href, current); } catch (_) { return; }
+    if (target.origin !== current.origin && target.origin !== 'https://agency-w-time.onrender.com') return;
+    if (target.searchParams.has('ref')) return;
+    target.searchParams.set('ref',route);
+    a.href=target.href;
+  }
+  if (route) {
+    document.querySelectorAll('a[href]').forEach(bindLink);
+    const watch = new MutationObserver(records=>{
+      for(const r of records) for(const el of r.addedNodes) {
+        if (el.nodeType!==1) continue;
+        if(el.matches('a[href]'))bindLink(el);
+        el.querySelectorAll('a[href]').forEach(bindLink);
+      }
+    });
+    watch.observe(document.body,{subtree:true,childList:true});
+    for(const event of ['click','auxclick','contextmenu']) document.addEventListener(event,e=>bindLink(e.target.closest?.('a[href]')),true);
+  }
+  // This registry is maintained by the publisher. Never take names or contacts from URL fields.
+  // Records use member code -> {name, address, email, phone}. No calendar IDs in public files.
+  const publishedPartners = Object.freeze({});
+  const partner = code && Object.hasOwn(publishedPartners,code) ? publishedPartners[code] : null;
+  const details = document.getElementById('inviting-partner');
+  if (details && partner && partner.name && partner.email) {
+    for(const key of ['name','address','email','phone']) {
+      if(!partner[key]) continue;
+      const line=document.createElement('p');
+      line.textContent=partner[key];
+      details.append(line);
+    }
+    details.hidden=false;
+  }
+  if (location.pathname==='/privacy.html'||location.pathname==='/privacy') return;
   const target = document.querySelector("main");
   if (!target || document.getElementById("reader-connection")) return;
 
@@ -83,7 +98,7 @@
   contact.rel = "noopener noreferrer";
   contact.textContent = code ? "Написать и познакомиться" : "Написать в редакцию";
   const calc = document.createElement("a");
-  calc.href = "https://agency-w-time.onrender.com/" + (code ? "?ref=" + encodeURIComponent(code) : "");
+  calc.href = "https://agency-w-time.onrender.com/" + (route ? "?ref=" + encodeURIComponent(route) : "");
   calc.target = "_blank";
   calc.rel = "noopener noreferrer";
   calc.textContent = "Проверить, куда уходит время";
@@ -102,7 +117,7 @@
  * Existing editorial referral links and contact controls remain unchanged.
  */
 (function () {
-  if (document.getElementById("agency-w-neona-loader")) return;
+  if (/^\/privacy(?:\.html)?$/.test(location.pathname) || document.getElementById("agency-w-neona-loader")) return;
   var script = document.createElement("script");
   script.id = "agency-w-neona-loader";
   script.src = "https://agency-w-time.onrender.com/neona-chat.js";
