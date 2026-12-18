@@ -14682,12 +14682,9 @@ if telegram_login_valid or remembered_data:
                 + str(member_code)
             )
             st.code(journal_invite_url, language=None)
-            st.caption(
-                "Этой ссылкой можно делиться с читателями. Журнал бесплатный, "
-                "а кнопка связи в нём направляет сообщения через VK к вашему "
-                "цифровому помощнику Неоне. Прямую доставку на email и "
-                "ежемесячную оплату ещё не подключали."
-            )
+            st.caption("По этой ссылке читатель сможет познакомиться с вами и выбрать время встречи через Неону.")
+            from journal_card_editor import render_card
+            render_card(int(telegram_id), str(first_name), journal_invite_url, _require_runtime_secret)
 
             st.divider()
             st.markdown("#### ♿ Доступность")
