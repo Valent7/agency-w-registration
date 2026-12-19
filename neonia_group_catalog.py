@@ -133,7 +133,7 @@ def refresh():
     if not claimed:
         return
     state.pop("error", None)
-    delay = 240
+    delay = 1800
     try:
         from neonia_selected_source import selected_search_lock
         with selected_search_lock(PILOT_OWNER):

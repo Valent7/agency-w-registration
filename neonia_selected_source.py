@@ -675,12 +675,17 @@ def prepare_saved_chat(owner_id, *, desired_count, reserve_target=0, exclude_ids
         handles = {_normalized(c.get("username")) for c in state.get("candidates") or []}
         cards, stats = [], {}
         if remaining:
+            batch = _next_public_groups(remaining, scores, now, last_deadline)
+            from neonia_passes import reuse_peers, remember_peers
+            reuse_peers(checkpoint, batch)
             cards,stats = asyncio.run(asyncio.wait_for(_additional_public_cards(
                 session,0,approved,excluded | {owner_id},handles,min(5,desired_count),
-                followup=True,pool=_next_public_groups(remaining, scores, now, last_deadline),commercial=commercial),95))
+                followup=True,pool=batch,commercial=commercial),95))
         wait = stats.get("additional_wait",0)
         if wait:
             _save_telegram_wait(owner_id,wait)
+        if remaining:
+            remember_peers(checkpoint, batch, stats, pool)
         left = record(checkpoint,stats,pool)
         more = left > 0 and len(cards) < desired_count
         import hashlib

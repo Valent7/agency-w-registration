@@ -120,9 +120,20 @@ async def _read_active_group_authors(session_string, api_id, api_hash, chat,
         entity = None
         public_username = str(chat.get("public_username") or "")
         if public_only and public_username:
-            entity = await client.get_entity(public_username)
-            if int(getattr(entity, "id", 0)) != target or not getattr(entity, "megagroup", False):
+            lookup = public_username
+            if chat.get("_verified_peer"):
+                # Revalidate a known channel without resolving its name again.
+                # A stale reference must not trigger a second request in this pass.
+                from telethon.tl.types import InputPeerChannel
+                lookup = InputPeerChannel(target, chat["_verified_peer"])
+            entity = await client.get_entity(lookup)
+            if (int(getattr(entity, "id", 0)) != target or not getattr(entity, "megagroup", False)
+                    or not str(getattr(entity, "username", "") or "").strip()
+                    or getattr(entity, "restricted", False) or getattr(entity, "scam", False)
+                    or getattr(entity, "fake", False)):
                 raise ValueError("Public group identity changed")
+            if chat.get("_remember_peer") and getattr(entity, "access_hash", None):
+                chat["_verified_peer"] = int(entity.access_hash)
         else:
             async for dialog in client.iter_dialogs(limit=500):
                 if not bool(getattr(dialog, "is_group", False)):

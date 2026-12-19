@@ -205,7 +205,27 @@ def director_recovery(now=None):
               f"remaining={result.get('remaining')}",flush=True)
 
 
-def director_ready(now):
+def _load_deadline(rows, lane):
+    """Per-director background limits, reconstructed from persisted receipts.
+    The minimum separation and Telegram's own deadline apply to both lanes.
+    """
+    if not rows:
+        return None
+    stamps = [(datetime.fromisoformat(r["updated_at"]), r.get("channel")) for r in rows]
+    common = max(t for t, _ in stamps) + timedelta(minutes=4)
+    if lane == "stories":
+        stories = [t for t, c in stamps if c == "story_watch"]
+        return max(common, max(stories) + timedelta(hours=3)) if stories else common
+    groups = sorted((t for t,c in stamps if c and c != "story_watch"), reverse=True)
+    gates = [common]
+    if groups:
+        gates.append(groups[0] + timedelta(minutes=15))
+    if len(groups) >= 16:
+        gates.append(groups[15] + timedelta(hours=6))
+    return max(gates)
+
+
+def director_ready(now, *, blocked=None):
     """Use durable deadlines across restarts. On storage failure never probe Telegram."""
     from neonia_delegation_policy import PILOT_OWNER
     from neonia_pilot_daily import _find_telegram_wait, TelegramSearchPaused
@@ -226,8 +246,20 @@ def director_ready(now):
     rows = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{PILOT_OWNER}",
         "task_kind": "eq.neonia_v85_scan_run",
         "result->>channel": "in.(director_morning,personal_topup,manual_topup,telegram_recovery,story_watch)",
-        "select": "updated_at", "order": "updated_at.desc", "limit": 1})
-    if rows and now < datetime.fromisoformat(rows[0]["updated_at"]) + timedelta(minutes=4):
+        "select": "updated_at,channel:result->>channel", "order": "updated_at.desc", "limit": 24})
+    # When polling both lanes, check the account and its shared lock once.
+    lanes = ("groups",) if blocked is None else ("groups", "stories")
+    waiting = set()
+    for lane in lanes:
+        until = _load_deadline(rows, lane)
+        if until and now < until:
+            waiting.add(lane)
+            if getattr(director_ready, lane, None) != until:
+                print(f"[DiscoveryLoad] lane={lane} next_utc={until.astimezone(timezone.utc).isoformat()}", flush=True)
+                setattr(director_ready, lane, until)
+    if blocked is not None:
+        blocked.update(waiting)
+    if len(waiting) == len(lanes):
         return False
     # Keep manual requests in the queue if another search has the account.
     busy = db._sb_get(TABLE, {"owner_telegram_id": f"eq.{PILOT_OWNER}",
@@ -279,9 +311,14 @@ def director_tick():
     if getattr(director_tick, "heartbeat", now) <= now:
         print("[DirectorWatch] checking", flush=True)
         director_tick.heartbeat = now + timedelta(minutes=10)
-    if run_due() or not morning_access(PILOT_OWNER) or not director_ready(now):
+    if run_due() or not morning_access(PILOT_OWNER):
         return
-    if story_watch(now):
+    blocked = set()
+    if not director_ready(now, blocked=blocked):
+        return
+    if "stories" not in blocked and story_watch(now):
+        return
+    if "groups" in blocked:
         return
     if director_recovery() == "goal_reached":
         return

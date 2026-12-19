@@ -21,7 +21,10 @@ def pending(point, groups, day, prior=()):
     queue = point.get("telegram_queue", {})
     if queue.get("day") != day:
         legacy = point.get("first_groups", []) if point.get("business_groups_day") == day else []
-        queue = {"day":day,"done":sorted(set(legacy) | set(prior)),"failures":{},"latest":{}}
+        # Reset the daily goal, not the last successfully read post.
+        active = {str(g["chat_id"]) for g in groups}
+        latest = {k:v for k,v in queue.get("latest",{}).items() if k in active}
+        queue = {"day":day,"done":sorted(set(legacy) | set(prior)),"failures":{},"latest":latest}
     done = set(map(int,queue["done"]))
     token = request.get()
     if token and queue.get("request") != token:
@@ -31,8 +34,12 @@ def pending(point, groups, day, prior=()):
             done = {i for i in done if not queue["latest"].get(str(i))}
             queue["done"] = sorted(done)
     point["telegram_queue"] = queue
-    return [dict(g, min_post=queue["latest"].get(str(g["chat_id"]),0)) for g in groups
-            if int(g["chat_id"]) not in done]
+    remaining = {}
+    for group in groups:
+        gid = int(group["chat_id"])
+        if gid not in done and gid not in remaining:
+            remaining[gid] = dict(group, min_post=queue["latest"].get(str(gid),0))
+    return list(remaining.values())
 
 
 def record(point, stats, groups):
@@ -47,8 +54,36 @@ def record(point, stats, groups):
             failures[key] = failures.get(key,0)+1
             if failures[key] < 2:
                 continue
-        if row.get("latest"):
-            queue["latest"][key] = row["latest"]
+        if not row.get("failed") and row.get("latest"):
+            queue["latest"][key] = max(queue["latest"].get(key,0), row["latest"])
         done.add(int(key))
     queue["done"] = sorted(done)
-    return sum(int(g["chat_id"]) not in done for g in groups)
+    return len({int(g["chat_id"]) for g in groups} - done)
+
+
+def reuse_peers(point, batch):
+    """Use only the current owner's encrypted source checkpoint."""
+    peers = point.get("public_peers", {})
+    for group in batch:
+        group["_remember_peer"] = True
+        group.pop("_verified_peer", None)
+        value = peers.get(str(group["chat_id"]))
+        if isinstance(value, int) and value:
+            group["_verified_peer"] = value
+
+
+def remember_peers(point, batch, stats, pool):
+    # Never include peer references in the catalogue, reports or logs.
+    active = {str(g["chat_id"]) for g in pool}
+    peers = {k:v for k,v in point.get("public_peers", {}).items() if k in active}
+    attempts = {str(g["chat_id"]):g for g in batch}
+    for result in stats.get("group_results", ()):
+        key = str(result["chat_id"])
+        if result.get("paused"):
+            continue
+        value = attempts.get(key, {}).get("_verified_peer")
+        if result.get("failed"):
+            peers.pop(key, None)
+        elif value:
+            peers[key] = value
+    point["public_peers"] = peers
