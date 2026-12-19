@@ -2,6 +2,15 @@ name: Journal pilot preparation
 
 on:
   workflow_dispatch:
+  push:
+    branches: [journal-integration-control-20261202]
+  pull_request:
+    paths:
+      - journal_release.py
+      - journal_control.py
+      - journal_schedule.py
+      - docs/journal-reviewed-release.patch
+      - .github/workflows/journal-pilot.yml
   schedule:
     # At 10:20 in Berlin winter time and 11:20 in summer time.
     - cron: '20 9 * * *'
@@ -14,8 +23,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  control:
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: agency-w-journal-public
+          path: journal-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: journal-editorial-agent-20261111
+          path: journal-drafts
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline control of exact drafts, approval gate, and replay
+        run: |
+          git -C journal-source apply --check ../docs/journal-reviewed-release.patch
+          git -C journal-source apply ../docs/journal-reviewed-release.patch
+          python journal_control.py --journal-root journal-source --draft-root journal-drafts
   prepare:
-    if: vars.JOURNAL_PILOT_PREPARE == '1'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.JOURNAL_PILOT_PREPARE == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -26,6 +63,11 @@ jobs:
         with:
           ref: agency-w-journal-public
           path: journal-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: journal-editorial-agent-20261111
+          path: journal-drafts
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -38,7 +80,7 @@ jobs:
           git -C journal-source apply --check ../docs/journal-reviewed-release.patch
           git -C journal-source apply ../docs/journal-reviewed-release.patch
           printf '%s\n' "${JOURNAL_QUEUE_JSON:-[]}" > "$RUNNER_TEMP/journal-queue.json"
-          python journal_release.py --journal-root journal-source --manifest "$RUNNER_TEMP/journal-queue.json"
+          python journal_release.py --journal-root journal-source --draft-root journal-drafts --manifest "$RUNNER_TEMP/journal-queue.json"
           mkdir "$RUNNER_TEMP/journal-pilot"
           git -C journal-source add --intent-to-add journal-public
           git -C journal-source diff --binary -- journal-public > "$RUNNER_TEMP/journal-pilot/publication.patch"
