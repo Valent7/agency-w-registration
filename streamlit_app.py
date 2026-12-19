@@ -8614,26 +8614,12 @@ if telegram_login_valid or remembered_data:
 
         partner_link = f"{AGENCY_W_PUBLIC_URL}/?ref={member_code}"
 
-        berlin_hour = datetime.now(
-            ZoneInfo("Europe/Berlin")
-        ).hour
-        if berlin_hour < 12:
-            greeting = "Доброе утро"
-            greeting_icon = "☀️"
-        elif berlin_hour < 18:
-            greeting = "Добрый день"
-            greeting_icon = "🌤️"
-        else:
-            greeting = "Добрый вечер"
-            greeting_icon = "🌙"
-
         if not _agency_brand_rendered_this_run:
             render_agency_w_logo(compact=True)
             _agency_brand_rendered_this_run = True
 
-        st.markdown(
-            f"## {greeting}, {first_name}! {greeting_icon}"
-        )
+        from neola_partner_center import render_berlin_welcome
+        render_berlin_welcome(first_name)
         
         # ---------------------------------------------------------
         # ШЛЮЗ АКТИВАЦИИ НОВОГО ПАРТНЁРА
@@ -8690,7 +8676,7 @@ if telegram_login_valid or remembered_data:
             st.stop()
 
         # После подтверждения 5 лож доступ к Агентству W уже открыт.
-        # Неола встречает партнёра один раз за день ещё до открытия её отдельного окна.
+        # Неола встречает партнёра один раз за текущую часть суток ещё до открытия её отдельного окна.
         # Если браузер запрещает autoplay, голос запускается при первом действии пользователя.
         try:
             render_neola_daily_greeting(

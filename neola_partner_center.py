@@ -2071,8 +2071,9 @@ def _render_neola_voice_clip(
     kind: str,
     stamp: str,
     button_label: str,
+    expires_ms: int = 0,
 ) -> bool:
-    """Autoplay once per device/day, retry on next gesture, always allow replay.
+    """Autoplay once per device/stamp, retry on next gesture, always allow replay.
 
     JavaScript is run only from this server-authored fixed template. Person names
     are contained in the MP3 rather than interpolated into executable HTML.
@@ -2105,6 +2106,8 @@ def _render_neola_voice_clip(
   if (!root) return;
   const storeKey = __STORAGE_KEY__;
   const stamp = __STAMP__;
+  const expires = Number("__EXPIRES_MS__");
+  const played = window.__agencyWNeolaPlayed || (window.__agencyWNeolaPlayed = {});
   const mediaSrc = "data:audio/mpeg;base64,__AUDIO__";
   const registry = window.__agencyWNeolaVoicePlayers || (window.__agencyWNeolaVoicePlayers = {});
   if (registry["__ROOT__"]) registry["__ROOT__"].dispose();
@@ -2115,15 +2118,21 @@ def _render_neola_voice_clip(
   let isPlaying = false;
 
   const playedToday = () => {
+    if (played[storeKey] === stamp) return true;
     try { return window.localStorage.getItem(storeKey) === stamp; }
     catch (_) { return false; }
   };
   const markPlayed = () => {
+    played[storeKey] = stamp;
     try { window.localStorage.setItem(storeKey, stamp); } catch (_) {}
   };
 
   const tryPlay = (force) => {
-    if (isPlaying) return;
+    if (isPlaying || !root.isConnected) return;
+    if (expires && Date.now() >= expires) {
+      status.textContent = "Приветствие устарело. Обновите страницу.";
+      return;
+    }
     // Never overlap a daily greeting with an appointment reminder.
     const other = window.__agencyWNeolaActiveAudio;
     if (other && other !== audio && !other.paused) {
@@ -2131,7 +2140,7 @@ def _render_neola_voice_clip(
       other.pause();
     }
     if (!force && playedToday()) {
-      status.textContent = "Сегодня уже прослушано. Можно повторить.";
+      status.textContent = "Уже прослушано. Можно повторить.";
       return;
     }
     if (force) audio.currentTime = 0;
@@ -2182,7 +2191,7 @@ def _render_neola_voice_clip(
     },
   };
   if (!playedToday()) tryPlay(false);
-  else status.textContent = "Сегодня уже прослушано. Можно повторить.";
+  else status.textContent = "Уже прослушано. Можно повторить.";
 })();
 </script>"""
     # The only dynamic HTML is an escaped fixed label; JS values are JSON literals.
@@ -2192,6 +2201,7 @@ def _render_neola_voice_clip(
         .replace("__LABEL__", html_escape(str(button_label)))
         .replace("__STORAGE_KEY__", json.dumps(storage_key))
         .replace("__STAMP__", json.dumps(stamp))
+        .replace("__EXPIRES_MS__", str(int(expires_ms)))
         .replace("__AUDIO__", audio_b64)
     )
     st.html(markup, unsafe_allow_javascript=True)
@@ -2200,58 +2210,74 @@ def _render_neola_voice_clip(
 
 def build_neola_daily_greeting(
     owner_name, meeting_count=None, onboarding_step=0,
-    *, mood_text=None, agenda=None, calendar_available=True,
+    *, mood_text=None, agenda=None, calendar_available=True, now=None,
 ):
     """One spoken opening with exactly the same daily mood as «Мой день»."""
     from neola_daily_brief import build_daily_brief, daily_mood_for_date
 
-    mood = mood_text or daily_mood_for_date(datetime.now(BERLIN_TZ).date())
+    now = (now or datetime.now(UTC_TZ)).astimezone(BERLIN_TZ)
+    mood = mood_text or daily_mood_for_date(now.date())
     if agenda is None:
         agenda = []
         # Keep compatibility with older callers that only know the count.
         if meeting_count and calendar_available:
             return (
-                build_daily_brief(owner_name, motto=mood, meetings=[], calendar_available=False)
+                build_daily_brief(owner_name, motto=mood, meetings=[], calendar_available=False, now=now)
                 + f" Сегодня по прежним данным {int(meeting_count)} встреч. Проверьте их точное время."
             )
     return build_daily_brief(
         owner_name, motto=mood, meetings=agenda,
-        calendar_available=calendar_available,
+        calendar_available=calendar_available, now=now,
     )
 
 
-def render_neola_daily_greeting(telegram_id, owner_name, onboarding_step=0):
-    """Speak greeting, daily mood and next meetings; allow manual replay on any rerun."""
-    from neola_daily_brief import daily_mood_for_date
+@st.fragment(run_every="60s")
+def render_berlin_welcome(first_name):
+    from neola_daily_brief import berlin_greeting
 
-    today = datetime.now(BERLIN_TZ).date().isoformat()
-    cache_key = f"neola_daily_brief_{int(telegram_id)}"
+    hello, icon, _, _ = berlin_greeting(datetime.now(UTC_TZ))
+    st.markdown(f"## {hello}, {first_name}! {icon}")
+
+
+def render_neola_daily_greeting(telegram_id, owner_name, onboarding_step=0):
+    from neola_daily_brief import berlin_greeting
+
+    entry_stamp = berlin_greeting(datetime.now(UTC_TZ))[2]
+    return _render_current_brief(int(telegram_id), owner_name, onboarding_step, entry_stamp)
+
+
+@st.fragment(run_every="60s")
+def _render_current_brief(telegram_id, owner_name, onboarding_step, entry_stamp):
+    from neola_daily_brief import berlin_greeting
+
+    now = datetime.now(UTC_TZ)
+    _, _, stamp, expires_ms = berlin_greeting(now)
+    cache_key = f"neola_daily_brief_{telegram_id}"
     cached = st.session_state.get(cache_key)
-    if not isinstance(cached, dict) or cached.get("today") != today:
+    if not isinstance(cached, dict) or cached.get("stamp") != stamp or cached.get("name") != owner_name:
+        # A tab left open should neither speak spontaneously nor incur a TTS
+        # charge when the period changes. A fresh entry uses the current slot.
+        if stamp != entry_stamp and not st.button(
+            "▶ Послушать приветствие и план дня", key=f"neola_refresh_{telegram_id}"
+        ):
+            return False
         try:
-            agenda = _neola_today_agenda(int(telegram_id))
+            agenda = _neola_today_agenda(telegram_id, now)
             calendar_available = True
         except Exception as exc:
             agenda = []
             calendar_available = False
-            print(
-                f"[NeolaDailyVoice] calendar_error={type(exc).__name__}",
-                flush=True,
-            )
+            print(f"[NeolaDailyVoice] calendar_error={type(exc).__name__}", flush=True)
         text = build_neola_daily_greeting(
-            owner_name,
-            onboarding_step=onboarding_step,
-            mood_text=daily_mood_for_date(datetime.now(BERLIN_TZ).date()),
-            agenda=agenda,
-            calendar_available=calendar_available,
+            owner_name, onboarding_step=onboarding_step, agenda=agenda,
+            calendar_available=calendar_available, now=now,
         )
-        cached = {"today": today, "text": text}
+        cached = {"stamp": stamp, "name": owner_name, "text": text}
         st.session_state[cache_key] = cached
 
     return _render_neola_voice_clip(
-        int(telegram_id), str(cached["text"]),
-        kind="daily_greeting", stamp=today,
-        button_label="Послушать приветствие и план дня",
+        telegram_id, cached["text"], kind="daily_greeting", stamp=stamp,
+        expires_ms=expires_ms, button_label="Послушать приветствие и план дня",
     )
 
 
@@ -2301,6 +2327,8 @@ def _neola_system_prompt(owner_name, ui_context, activation, member):
     ) if member_id else False
     return f"""
 Ты — Неола, голосовой наставник партнёра в Агентстве W.
+Сейчас в Берлине {datetime.now(BERLIN_TZ):%d.%m.%Y %H:%M}. Время встреч указывай по Москве.
+Приветствие даёт кабинет. Отвечай сразу по существу без повторного приветствия.
 Партнёр: {owner_name}.
 Текущий статус: {activation_label(activation)}.
 Шаг онбординга: {onboarding_step}/7.

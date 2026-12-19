@@ -99,6 +99,22 @@ def spoken_meeting_time(start_msk: datetime) -> str:
     return f"{start_msk.hour} часов {start_msk.minute:02d} минут по московскому времени"
 
 
+def berlin_greeting(now: datetime) -> tuple[str, str, str, int]:
+    """Greeting, icon, playback key and exclusive expiry in Unix milliseconds."""
+    local = now.astimezone(BERLIN)
+    for end, period, hello, icon in (
+        (5, "night", "Доброй ночи", "🌙"),
+        (12, "morning", "Доброе утро", "☀️"),
+        (18, "day", "Добрый день", "🌤️"),
+        (24, "evening", "Добрый вечер", "🌙"),
+    ):
+        if local.hour < end:
+            # Wall-clock arithmetic also handles 23- and 25-hour Berlin days.
+            boundary = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=end)
+            return hello, icon, f"{local.date()}:{period}", int(boundary.timestamp() * 1000)
+    raise ValueError("Invalid local time")
+
+
 def build_daily_brief(
     owner_name: str,
     *,
@@ -108,7 +124,7 @@ def build_daily_brief(
     now: datetime | None = None,
 ) -> str:
     now = (now or datetime.now(UTC)).astimezone(BERLIN)
-    hello = "Доброе утро" if now.hour < 12 else ("Добрый день" if now.hour < 18 else "Добрый вечер")
+    hello = berlin_greeting(now)[0]
     name = re.sub(r"\s+", " ", str(owner_name or "").strip())[:45]
     parts = [f"{hello}{', ' + name if name else ''}.", f"Настрой дня: {motto}"]
     agenda = meetings or []

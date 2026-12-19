@@ -234,7 +234,7 @@ def build_neola_realtime_instructions(
 
 # Mentor opening
 Ежедневное приветствие уже прозвучало при входе в Агентство: {bool(daily_greeting_done)}.
-Если оно уже было, НИКОГДА не здоровайся второй раз и не говори Hello.
+Приветствие даёт кабинет. Не здоровайся повторно, даже если в истории есть старое приветствие.
 При подключении живого разговора сразу переходи к наставничеству.
 
 Если портрет ЦА ещё НЕ сохранён:
@@ -577,13 +577,19 @@ def _render_realtime_html(
   live.context = CONTEXT;
   live.tools = KNOWLEDGE_URL && KNOWLEDGE_TOKEN ? [KNOWLEDGE_TOOL] : [];
 
-  function sendContextUpdate() {{
+  const berlinClock = new Intl.DateTimeFormat("ru-RU", {{
+    timeZone: "Europe/Berlin", dateStyle: "short", timeStyle: "short"
+  }});
+  function sendContextUpdate(onlyIfMinuteChanged = false) {{
     if (!live.dc || live.dc.readyState !== "open") return;
+    const now = berlinClock.format(new Date());
+    if (onlyIfMinuteChanged && now === live.clockMinute) return;
+    live.clockMinute = now;
     live.dc.send(JSON.stringify({{
       type: "session.update",
       session: {{
         type: "realtime",
-        instructions: live.instructions,
+        instructions: live.instructions + "\\nСейчас в Берлине " + now + ". Время встреч указывай по Москве.",
         tools: live.tools,
         tool_choice: "auto"
       }}
@@ -709,6 +715,7 @@ def _render_realtime_html(
         }}
 
         if (msg.type === "input_audio_buffer.speech_started") {{
+          sendContextUpdate(true);
           setStatus("👂 Слушаю вас…");
         }}
 
