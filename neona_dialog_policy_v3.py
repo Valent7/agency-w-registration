@@ -22,6 +22,7 @@ from pathlib import Path
 import requests
 import neona_dialog_policy_v2 as v2
 import neona_conversation as dialogue
+import neona_representative as rep
 from neona_farewell_gift import closing_gift, verified_material_url
 from neonia_delegation_policy import PILOT_OWNER
 
@@ -167,9 +168,13 @@ def _call_reasoning_model(config, instructions: str, input_text: str, *, owner_i
         models = _model_candidates()
         if not models:
             raise RuntimeError("Модель Неоны не настроена.")
-        answer = _response_text(config.inbound_finance.request_text(
-            config, models[0], instructions, input_text,
-        ))
+        requested = models[0]
+        if getattr(config.inbound_finance, "event", "").startswith("telegram-inbound:"):
+            requested = rep.astra(requested)
+        payload = config.inbound_finance.request_text(config, requested, instructions, input_text)
+        answer = _response_text(payload)
+        if answer:
+            print(f"[NeonaModel] confirmed={payload.get('model')} budgeted=true", flush=True)
         if not answer:
             raise RuntimeError("Неона не получила ответ модели.")
         return answer
@@ -315,8 +320,11 @@ def _dialog_instructions(owner_name: str, first_name: str, context: dict, greet:
         else "Диалог уже идёт: не повторяй приветствие."
     )
 
+    telegram = rep.active(context)
+    if telegram:
+        personality = personality.split("## Встреча")[0]
     return f"""
-Ты Неона — секретарь-референт {forms['genitive']} в Агентстве W.
+Ты Неона — {"ИИ-представитель и " if telegram else ""}секретарь-референт {forms['genitive']} в Агентстве W.
 
 ТВОЙ ХАРАКТЕР И МАНЕРА:
 {personality}
@@ -422,7 +430,7 @@ https://agency-w-time.onrender.com/ Куда уходит ваше время?»
 Ты НЕ имеешь права показывать время календаря в свободном диалоге.
 Интерес к Агентству или автоматизации ещё НЕ означает согласия на встречу.
 Если по смыслу уже естественно предложить встречу, action должен быть "ask_meeting_consent",
-в reply объясни пользу разговора именно для этого человека. Вопрос о согласии добавит программа.
+в reply объясни пользу разговора именно для этого человека. {"Задай свой вопрос о согласии." if telegram else "Вопрос о согласии добавит программа."}
 Только программная календарная ветка после явного согласия покажет свободное время.
 Не назначай время самостоятельно. Не используй schedule_now. Только программа
 проверяет согласие. Не путай ответ на уточняющий вопрос с согласием на встречу.
@@ -472,7 +480,7 @@ https://agency-w-time.onrender.com/ Куда уходит ваше время?»
 Верни ТОЛЬКО JSON, без markdown:
 {{
   "reply": "готовая реплика человеку, обычно 1–3 коротких предложения",
-  "intent": "share | answer | question | offer | interest | objection | identity | meeting | close | other",
+  "intent": "share | answer | question | offer | interest | objection | identity | meeting | close | other{' | human_contact | owner_note | stop' if telegram else ''}",
   "action": "continue | ask_meeting_consent | close_gently",
   "why": "очень коротко, 3–8 слов, только для внутреннего журнала"
 }}
@@ -482,6 +490,7 @@ action:
 - ask_meeting_consent — встреча ещё НЕ согласована, но естественно спросить согласие;
 - close_gently — разговор естественно завершён, но человек НЕ просил запретить контакт.
 
+{rep.role() if telegram else ""}
 Никогда не показывай человеку поля why/intent и внутренний анализ.
 """.strip()
 
@@ -530,6 +539,22 @@ def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owne
         owner_id=owner_id,
     )
     data = _extract_json(raw)
+    telegram = rep.active(context) and not text.startswith("Ниже — описание присланного видео")
+    if telegram and data.get("intent") != "stop" and (rep.review_needed(data, text, context) or rep.unverified_notice(str(data.get("reply") or ""))):
+        # At most one semantic review, charged to the same owner's existing budget.
+        print("[NeonaReview] checking_action", flush=True)
+        correction = ("\nПерепроверь смысл запроса с историей. Чего именно человек не хочет? "
+                      "Если хочет человека, human_contact и один естественный вопрос о согласии "
+                      "на личный разговор с руководителем. Возражение требует ответа. "
+                      "Не обещай передачи и не заявляй о невозможности связи. Уважай явный отказ. Верни JSON.")
+        try:
+            data = _extract_json(_call_reasoning_model(
+                config, instructions + correction, "НОВОЕ СООБЩЕНИЕ ЧЕЛОВЕКА:\n" + text, owner_id=owner_id))
+        except Exception as exc:
+            print("[NeonaReview] owner_attention", type(exc).__name__, flush=True)
+            data = {}
+        if not data or rep.review_needed(data, text, context):
+            return dict(intent="owner_note", action="continue", reply="", why="review_required")
     reply = str(data.get("reply") or "").strip()
     intent = str(data.get("intent") or "other").strip().lower()
     action = str(data.get("action") or "continue").strip()
@@ -538,7 +563,7 @@ def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owne
     if intent not in {
         "share", "answer", "question", "offer", "interest",
         "objection", "identity", "meeting", "close", "other",
-    }:
+    } and not (telegram and intent in {"human_contact", "owner_note", "stop"}):
         intent = "other"
 
     if action not in {
@@ -607,16 +632,29 @@ def _reasoned_turn(config, owner_name, first_name, text, greet, context, *, owne
         )
 
     # До согласия нельзя выдавать слоты календаря.
-    if action != "ask_meeting_consent" and re.search(r"\b\d{1,2}:\d{2}\b", reply):
+    if (telegram or action != "ask_meeting_consent") and re.search(r"\b\d{1,2}:\d{2}\b", reply):
         reply = _repair_reply(
             config, owner_name, text, reply,
             "Нельзя предлагать время встречи до отдельного согласия человека.",
             owner_id=owner_id,
         )
 
+    if telegram and (intent == "stop" or dialogue.booking_claim(reply)):
+        return dict(intent="stop" if intent == "stop" else "owner_note", action="continue", reply="", why="boundary")
     if dialogue.booking_claim(reply):
         return {"reply": "Я не могу подтвердить запись по этой переписке.",
                 "intent": "other", "action": "continue", "why": "unverified booking"}
+    if telegram:
+        if rep.unverified_notice(reply) or re.search(r"\b\d{1,2}:\d{2}\b", reply):
+            return dict(intent="owner_note", action="continue", reply="", why="review_required")
+        if (action == "ask_meeting_consent" and rep.offer(reply)
+                and intent not in {"close", "owner_note"} and "[JOURNAL]" not in reply
+                and not rep.blocked(context, text)
+                and (intent == "human_contact" or not dialogue.pause_invitation(text))):
+            return dict(reply=reply, intent=intent, action=action, why=why)
+        if action in {"ask_meeting_consent", "schedule_now"} or dialogue.meeting_offer(reply):
+            reply = rep.remove_offer(reply)
+            action = "continue"
     if (action == "schedule_now" or dialogue.pause_invitation(text)
             or context.get("telegram_meeting_declined") or context.get("telegram_meeting_offered")
             or intent == "objection" or "[JOURNAL]" in reply):
@@ -667,6 +705,7 @@ def _process_v3(
     greeted = bool(state.get("greeted", False))
     greet = not greeted
     context = v2._ctx(state)
+    context.pop("neona_owner_attention", None)
 
     if any(line.startswith("[Видео.") for line in text.splitlines()):
         if "Доступно частично, анализ кадров не завершён." in text:
@@ -710,7 +749,8 @@ def _process_v3(
         if waiting:
             stage = state["stage"] = "idle"
 
-    if dialogue.declines(text) and stage != "scheduled":
+    if dialogue.declines(text) and stage != "scheduled" and not (
+            rep.active(context) and rep.request_signal(text, context) and not rep.explicit_decline(text)):
         context = legacy._clear_meeting_context(context)
         for key in ("requested_meeting_date", "meeting_confirmation_pending"):
             context.pop(key, None)
@@ -737,7 +777,8 @@ def _process_v3(
     # Одно мягкое прощание после вежливого отказа от сотрудничества/встречи:
     # нейтральный подарок, не новый заход в продажу. Жёсткий запрет контакта
     # остаётся у прежней безопасной детерминированной ветки без ссылки.
-    if stage in {"idle", "invited_to_meeting"} and not context.get("telegram_meeting_declined") and not waiting and "?" not in text:
+    if stage in {"idle", "invited_to_meeting"} and not context.get("telegram_meeting_declined") and not waiting and "?" not in text and not (
+            rep.active(context) and rep.request_signal(text, context)):
         farewell = closing_gift(text, stage, context, config, owner_id)
         if farewell is not None:
             farewell_reply, farewell_context = farewell
@@ -779,9 +820,17 @@ def _process_v3(
     result = _reasoned_turn(
         config, owner_name, first_name, text, greet, context, owner_id=owner_id
     )
-    reply = legacy._de_repeat_reply(
-        config, result["reply"], text, context
-    )
+    if rep.active(context) and result["intent"] == "stop":
+        context["contact_dialog_closed"] = True
+        context["contact_boundary"] = "do_not_contact"
+        return "", "contact_closed", True, context
+    if rep.active(context) and (result["intent"] in {"human_contact", "owner_note"}
+                                or rep.request_signal(text, context) and not rep.explicit_decline(text)):
+        context["neona_owner_attention"] = True
+    if rep.active(context) and (result["action"] == "ask_meeting_consent" or not result["reply"]):
+        reply = legacy._strip_phantom_resource_promises(result["reply"])
+    else:
+        reply = legacy._de_repeat_reply(config, result["reply"], text, context)
 
     if dialogue.booking_claim(reply):
         return "Я не могу подтвердить запись по этой переписке.", "idle", True, context
@@ -816,8 +865,9 @@ def _process_v3(
         flush=True,
     )
 
-    if result["action"] == "ask_meeting_consent" and dialogue.meeting_offer(reply):
-        context["meeting_reason"] = "semantic_interest"
+    if result["action"] == "ask_meeting_consent" and (
+            rep.offer(reply) if rep.active(context) else dialogue.meeting_offer(reply)):
+        context["meeting_reason"] = "human" if result["intent"] == "human_contact" else "semantic_interest"
         return reply, "awaiting_meeting_consent", True, context
 
     if result["action"] == "close_gently":

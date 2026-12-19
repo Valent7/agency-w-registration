@@ -9,6 +9,7 @@ import requests
 
 import neona_telegram_dialogs as core
 import neona_conversation as dialogue
+import neona_representative as rep
 from neona_scan_health import provider_failure
 
 
@@ -108,7 +109,7 @@ async def prepare_existing_dialog_draft(
             if stage == "contact_closed" or updated.get("contact_dialog_closed"):
                 save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
                 return {"status": "no_reply", "text": ""}
-            draft = _communication_reply(draft, text, context, stage)
+            draft = _communication_reply(draft, text, context, stage, updated)
     attempts[event] = {"status": "draft" if draft else "no_reply", "text": draft}
     _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
     return attempts[event]
@@ -166,6 +167,9 @@ async def _recent_context(client, entity, state, message_id):
 
 def stop_requested(text):
     value = core._normalize_intent_text(text).replace("’", "'")
+    # A preference for a human is distinct from an instruction never to write.
+    if rep.request_signal(text, {}) or re.search(r"\b(?:соедините|свяжите|передайте|позовите)\b", value):
+        value = re.sub(r"\bне хочу общаться с (?:ии|ботом|роботом|искусственным интеллектом|нейросетью)\b", " ", value)
     if re.fullmatch(r"(?:пожалуйста[, ]+|please[, ]+)?(?:стоп|stop)[!.,… ]*(?:пожалуйста|please)?[!.,… ]*", value):
         return True
     if re.fullmatch(
@@ -278,7 +282,7 @@ def _declines_meeting(text):
                    r"not interested in (?:a |the )?(?:meeting|call))\b", value))
 
 
-def _communication_reply(reply, text, context, stage):
+def _communication_reply(reply, text, context, stage, updated=None):
     previous = core._normalize_intent_text(context.get("last_reply_text"))
     value = core._normalize_intent_text(reply)
     sent_texts = [previous] + [
@@ -289,6 +293,12 @@ def _communication_reply(reply, text, context, stage):
     if value in sent_texts:
         return ""
     if stage not in {"idle", "awaiting_meeting_consent", "invited_to_meeting"}:
+        return reply
+    if (rep.active(context) and stage == "awaiting_meeting_consent"
+            and (updated or {}).get("neona_v3_last_action") == "ask_meeting_consent"):
+        if (rep.blocked(context, text) or any(_is_meeting_offer(item) for item in sent_texts)
+                or not rep.offer(reply)):
+            return rep.remove_offer(reply)
         return reply
     if not _is_meeting_offer(value):
         return reply
@@ -390,6 +400,7 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     if not await _latest_is(client, entity, message_id):
         return False
 
+    context.pop("neona_owner_attention", None)
     attempts = dict(context.get("inbound_draft_attempts") or {})
     event = str(message_id)
     if event in attempts:
@@ -408,7 +419,7 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     elif stop_requested(text):
         save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
         return False
-    if _declines_meeting(text):
+    if _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
         reply = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
         stage, greeted = "idle", bool(state.get("greeted"))
         updated = {**context, "telegram_meeting_declined": True}
@@ -429,12 +440,14 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
         if stage == "contact_closed" or updated.get("contact_dialog_closed"):
             save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
             return False
-        reply = _communication_reply(core._sanitize_outbound_reply(reply), text, context, stage)
-        if stage == "awaiting_meeting_consent" and not _is_meeting_offer(reply):
+        reply = _communication_reply(core._sanitize_outbound_reply(reply), text, context, stage, updated)
+        if stage == "awaiting_meeting_consent" and not (_is_meeting_offer(reply) or rep.offer(reply)):
             stage = "idle"
         elif not reply and stage == "invited_to_meeting":
             stage, greeted, updated = state.get("stage", "idle"), bool(state.get("greeted")), context
     if not reply:
+        if updated.get("neona_owner_attention") and not updated.get("contact_dialog_closed"):
+            await rep.saved_notice(client, owner_id, entity, message_id, updated)
         attempts[event] = {"status": "no_reply"}
         _save_attempt(config, claimed, {**context, **updated, "inbound_draft_attempts": attempts},
                       stage=stage, greeted=greeted, last_incoming_message_id=message_id)
@@ -471,11 +484,14 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     ), 0)
     if not reply_id or not await core._verified_sent_message(client, entity, contact_id, reply_id):
         raise core.DialogError("Отправка ответа Неоны не подтверждена.")
+    if updated.get("neona_owner_attention"):
+        await rep.saved_notice(client, owner_id, entity, message_id, updated)
     attempts[event] = {"status": "sent", "reply_id": reply_id}
     _save_attempt(config, sending, {
         **context, **updated, "inbound_draft_attempts": attempts,
         "last_reply_id": reply_id, "last_reply_text": reply, "last_reply_verified": True,
-        "telegram_meeting_offered": bool(context.get("telegram_meeting_offered")
+        "telegram_meeting_offered": bool(stage == "awaiting_meeting_consent"
+                                         or context.get("telegram_meeting_offered")
                                          or _is_meeting_offer(core._normalize_intent_text(reply))),
     }, stage=stage, greeted=greeted, last_incoming_message_id=message_id)
     return True
