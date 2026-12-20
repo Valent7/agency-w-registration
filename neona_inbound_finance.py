@@ -21,6 +21,10 @@ class InboundFinanceError(RuntimeError):
     pass
 
 
+class BudgetLimitReached(InboundFinanceError):
+    """The ledger refused a new reservation before the provider request."""
+
+
 class InboundFinance:
     def __init__(self, owner_id, contact_id, message_id, *, source="telegram-inbound"):
         self.owner_id = owner_id
@@ -89,7 +93,10 @@ class InboundFinance:
 
     def _request(self, slot, category, estimate, kind, price, url, **kwargs):
         operation = str(uuid5(NAMESPACE_URL, f"{self.event}:{slot}"))
-        if reserve_neona(self.owner_id, operation, category, estimate) != "reserved":
+        status = reserve_neona(self.owner_id, operation, category, estimate)
+        if status == "limit_reached":
+            raise BudgetLimitReached("Недостаточно бюджета для резерва.")
+        if status != "reserved":
             raise InboundFinanceError("Резерв отклонён или запрос уже был начат.")
         usage = StoryUsage()
         try:

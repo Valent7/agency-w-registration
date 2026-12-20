@@ -261,6 +261,8 @@ def _identity_question_v3(text: str) -> bool:
         "общаюсь", "разговариваю", "переписываюсь", "мне пишет",
         "со мной говорит", "вы кто", "ты кто",
     )
+    if rep.identity_remark(value):
+        return True
     if not any(word in value for word in ai_words):
         return False
     return (

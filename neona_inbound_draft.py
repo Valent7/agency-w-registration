@@ -377,12 +377,42 @@ def followup_allowed(state, contact_id):
     )
 
 
+# Expiring, single-use approval for one verified pre-send failure. The digest
+# binds both accounts, message ID, exact incoming text and approved response.
+# No contact details or private messages in source. No generic replay.
+def _reviewed_reply(owner_id, contact_id, message, attempt):
+    import hashlib
+    if attempt.get("status") != "owner_approved_once" or getattr(message, "edit_date", None):
+        return ""
+    if datetime.now(core.UTC) >= datetime(2026, 12, 20, 12, tzinfo=core.UTC):
+        return ""
+    incoming = " ".join(str(message.message or "").split())
+    reply = attempt.get("text")
+    if not isinstance(reply, str) or not reply or stop_requested(incoming):
+        return ""
+    material = "\0".join((str(owner_id), str(contact_id), str(message.id), incoming, reply))
+    if hashlib.sha256(material.encode()).hexdigest() != "42648bd022dc99faa841b77cbb5e1c421e48daf1decaf7cc3e040e5585568d37":
+        return ""
+    return reply
+
+
+async def _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity):
+    # Persist the terminal state before notifying the owner. Never release a claim.
+    attempts[str(message_id)] = {"status": "generation_failed", "reason": "budget_limit"}
+    updated = {**context, "inbound_draft_attempts": attempts,
+               "neona_owner_attention": True, "neona_budget_notice_id": int(message_id)}
+    _save_attempt(config, claimed, updated)
+    print("[NeonaStable] inbound_budget_limit", flush=True)
+    updated.pop("owner_notice_sent", None)
+    await rep.saved_notice(client, owner_id, entity, message_id, updated)
+
+
 async def process_telegram_turn(config, client, entity, state, message, owner_name):
     """Called from the existing worker with the same dialog row used by acceptance."""
     from secrets import randbits
     from telethon.tl.functions.messages import SendMessageRequest
     from telethon.tl.types import UpdateMessageID, UpdateShortSentMessage
-    from neona_inbound_finance import InboundFinance
+    from neona_inbound_finance import BudgetLimitReached, InboundFinance
 
     contact_id = int(entity.id)
     owner_id = int(state["owner_telegram_id"])
@@ -403,14 +433,22 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     context.pop("neona_owner_attention", None)
     attempts = dict(context.get("inbound_draft_attempts") or {})
     event = str(message_id)
+    reviewed = ""
     if event in attempts:
-        return False
+        reviewed = _reviewed_reply(owner_id, contact_id, message, attempts[event])
+        if (not reviewed or state.get("stage") != "idle"
+                or int(context.get("telegram_boundary_checked_id") or 0) != message_id):
+            return False
     context["recent_dialog_text"] = await _recent_context(client, entity, state, message_id)
     attempts[event] = {"status": "attempted"}
     claimed = _save_attempt(config, state, {**context, "inbound_draft_attempts": attempts})
     scoped = replace(dedicated_config(config, draft_only=False),
                      inbound_finance=InboundFinance(owner_id, contact_id, message_id))
-    text = (await core._incoming_message_text(scoped, message)).strip()
+    try:
+        text = (await core._incoming_message_text(scoped, message)).strip()
+    except BudgetLimitReached:
+        await _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity)
+        raise
     if not text:
         return False
     if text.startswith("[Видео."):
@@ -419,7 +457,11 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     elif stop_requested(text):
         save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
         return False
-    if _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
+    if reviewed:
+        reply, stage, greeted = reviewed, "idle", True
+        updated = {**context, "neona_v3_last_intent": "identity", "neona_v3_last_action": "continue",
+                   "neona_v3_last_reason": "Ответ согласован владельцем"}
+    elif _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
         reply = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
         stage, greeted = "idle", bool(state.get("greeted"))
         updated = {**context, "telegram_meeting_declined": True}
@@ -430,6 +472,9 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
                 scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
                 text[:4000], message.date, {**state, "context": context},
             )
+        except BudgetLimitReached:
+            await _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity)
+            raise
         except requests.HTTPError as exc:
             reason = provider_failure(exc)
             if reason:
@@ -474,6 +519,12 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
             or latest_state["updated_at"] != sending["updated_at"]
             or core.telegram_automatic_cutover(owner_id) != cutover):
         return False
+    if reviewed:
+        last = await client.get_messages(entity, limit=1)
+        if (not last or last[0].out or last[0].sender_id != contact_id
+                or _reviewed_reply(owner_id, contact_id, last[0],
+                                   {"status": "owner_approved_once", "text": reviewed}) != reviewed):
+            return False
     random_id = randbits(63)
     receipt = await client(SendMessageRequest(
         peer=peer, message=reply, random_id=random_id, no_webpage=True,
