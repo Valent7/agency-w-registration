@@ -18,11 +18,13 @@ _STANDARD_RATES = {
 
 
 class InboundFinanceError(RuntimeError):
-    pass
+    def __init__(self, message: str, reason: str = "finance_unknown"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class BudgetLimitReached(InboundFinanceError):
-    """The ledger refused a new reservation before the provider request."""
+    """The existing limit remains authoritative."""
 
 
 class InboundFinance:
@@ -40,10 +42,10 @@ class InboundFinance:
         elif model_family in _STANDARD_RATES:
             input_rate, output_rate, cached_rate = _STANDARD_RATES[model_family]
         else:
-            raise InboundFinanceError("Тариф модели входящих не подтверждён.")
+            raise InboundFinanceError("Тариф модели входящих не подтверждён.", "tariff_missing")
         if not (0 <= cached_rate <= input_rate and input_rate > 0 and output_rate > 0
                 and 1 <= max_output <= 900):
-            raise InboundFinanceError("Настройки лимита модели входящих некорректны.")
+            raise InboundFinanceError("Настройки лимита модели входящих некорректны.", "invalid_limit")
         serialized = json.dumps(text, ensure_ascii=False) if isinstance(text, list) else text
         token_text = serialized
         if image_count:
@@ -53,7 +55,7 @@ class InboundFinance:
         input_bound = len((instructions + token_text).encode("utf-8")) + 1024 + image_count * 8192
         estimate = (input_bound * input_rate + max_output * output_rate + 9_999_999) // 10_000_000
         if not 1 <= estimate <= 100:
-            raise InboundFinanceError("Запрос превышает действующий резерв на операцию.")
+            raise InboundFinanceError("Запрос превышает действующий резерв на операцию.", "reserve_too_large")
 
         def price(data):
             billed_model = data["model"]
@@ -84,7 +86,7 @@ class InboundFinance:
     def request_audio_file(self, config, name, audio, model, mime_type):
         if (model != "gpt-4o-mini-transcribe" or not config.transcription_api_key
                 or config.transcription_api_key == config.openai_api_key):
-            raise InboundFinanceError("Защищённая транскрипция недоступна.")
+            raise InboundFinanceError("Защищённая транскрипция недоступна.", "audio_unavailable")
         return self._request("audio", "transcription", 2, "audio", lambda data: usage_cost_nusd("audio", data),
             "https://api.openai.com/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {config.transcription_api_key}"},
@@ -95,14 +97,23 @@ class InboundFinance:
         operation = str(uuid5(NAMESPACE_URL, f"{self.event}:{slot}"))
         status = reserve_neona(self.owner_id, operation, category, estimate)
         if status == "limit_reached":
-            raise BudgetLimitReached("Недостаточно бюджета для резерва.")
+            raise BudgetLimitReached("Недостаточно бюджета для резерва.", "limit_reached")
         if status != "reserved":
-            raise InboundFinanceError("Резерв отклонён или запрос уже был начат.")
+            raise InboundFinanceError("Резерв отклонён или запрос уже был начат.", "reserve_not_confirmed")
         usage = StoryUsage()
         try:
             result = usage.request(kind, url, price=price, **kwargs)
-        finally:
+        except Exception:
+            # Keep the original HTTP failure visible even if reconciliation also fails.
+            try:
+                usage.settle(self.owner_id, operation)
+            except Exception:
+                print("[NeonaFinance] settlement_unconfirmed_after_failure", flush=True)
+            raise
+        try:
             usage.settle(self.owner_id, operation)
+        except Exception as exc:
+            raise InboundFinanceError("Не подтверждён учёт расхода.", "settlement_failed") from exc
         if usage.calls[-1]["actual_nusd"] is None:
-            raise InboundFinanceError("Расход не подтверждён, резерв сохранён.")
+            raise InboundFinanceError("Расход не подтверждён, резерв сохранён.", "usage_unknown")
         return result

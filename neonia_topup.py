@@ -145,6 +145,21 @@ def paused(owner, now):
     return False
 
 
+def verified_count(batch: dict, state: dict) -> int:
+    """Match saved candidates to current preferences, without extra Telegram calls."""
+    from neonia_daily_source import owner_source, matches_daily_batch
+    if not state or not matches_daily_batch(batch, *owner_source(state)):
+        return 0
+    def clean(value: object) -> str:
+        value = str(value).strip()
+        return value.lstrip("0") if value.isascii() and value.isdigit() else ""
+    ids = {clean(v) for v in batch.get("candidate_ids") or []} - {""}
+    archived = {clean(v) for v in batch.get("commercial_archive") or []}
+    evidence = {clean(c.get("telegram_id")) for c in state.get("candidates") or []
+                if isinstance(c, dict) and c.get("business_evidence")}
+    return len((ids - archived) & evidence)
+
+
 def director_recovery(now=None):
     """Continue until the durable goal or finite source list is exhausted."""
     from neonia_pilot_daily import PILOT_OWNER, _channel, _director_morning_results, morning_access
@@ -166,7 +181,9 @@ def director_recovery(now=None):
     needs_review = bool(ids and (batch.get("commercial_archive") is not None or last.get("commercial_version"))
                         and batch.get("commercial_review") != "context-4")
     if len(ids) >= goal and not needs_review:
-        return "goal_reached"
+        # Avoid another workspace download or paid search. Only the post-pass
+        # check below may report a verified count.
+        return "batch_full_unverified"
     from business_tg import VERSION
     if (not needs_review and last.get("classifier")=="context-2" and last.get("commercial_version")==VERSION and last.get("remaining_groups") == 0
             and last.get("catalog_version")):
@@ -188,7 +205,7 @@ def director_recovery(now=None):
             state,version = db._workspace_state(PILOT_OWNER)
             if not version:
                 raise RuntimeError("workspace unavailable")
-            count = len(saved & {c.get("telegram_id") for c in state.get("candidates",[]) if c.get("business_evidence")})
+            count = verified_count(refreshed, state)
         return {"status":"completed" if count>=goal else "partial",
                 "before":len(ids),"count":count,"attempted":True,
                 "advanced":bool(diagnostic.get("at") and diagnostic.get("at") != last.get("at")),
@@ -320,7 +337,7 @@ def director_tick():
         return
     if "groups" in blocked:
         return
-    if director_recovery() == "goal_reached":
+    if director_recovery() == "batch_full_unverified":
         return
     # Refresh the discovery catalogue only when recovery did no work.
     if director_ready(datetime.now(timezone.utc)):

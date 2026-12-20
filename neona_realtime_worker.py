@@ -115,6 +115,8 @@ class RealtimePilots:
         if not session:
             raise core.DialogError("Telegram session missing for realtime owner")
 
+        if core._auth_pause.blocked(int(owner_id), session):
+            raise core.DialogError("Telegram reconnection pending")
         pending: dict[int, object] = {}
         pending_since: dict[int, float] = {}
         pending_reactions: dict[tuple[int, int], tuple[int, int, str]] = {}
@@ -190,6 +192,7 @@ class RealtimePilots:
         await client.connect()
         try:
             if not await client.is_user_authorized():
+                core._auth_pause.reject(int(owner_id), session)
                 raise core.DialogError("Realtime Telegram session unauthorized")
             me = await client.get_me()
             if int(me.id) != owner_id:

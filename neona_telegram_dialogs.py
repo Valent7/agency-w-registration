@@ -462,6 +462,12 @@ def _decrypt(config: Config, encrypted: str) -> str:
         return ""
 
 
+from telegram_auth_pause import AuthPause
+
+# Shared by polling and realtime in this worker. No session data in logs.
+_auth_pause = AuthPause()
+
+
 def _get_telegram_session(config: Config, owner_id: int) -> str:
     response = requests.get(
         f"{config.supabase_url}/rest/v1/telegram_sessions",
@@ -2547,20 +2553,7 @@ async def sync_owner_once(
     diag_this_run = int(owner_id) not in _NEONA_DIAG_PRINTED_OWNERS
     if diag_this_run and not director_route:
         _NEONA_DIAG_PRINTED_OWNERS.add(int(owner_id))
-        allowed_preview = [
-            {
-                "telegram_id": int(contact_id),
-                "name": str(meta.get("recipient_name") or ""),
-                "message_id": int(meta.get("message_id") or 0),
-                "sent_at": str(meta.get("sent_at") or ""),
-            }
-            for contact_id, meta in allowed.items()
-        ]
-        print(
-            f"[NeonaDiag] owner={int(owner_id)} "
-            f"allowed_count={len(allowed)} allowed={allowed_preview}",
-            flush=True,
-        )
+        print(f"[NeonaDiag] allowed_count={len(allowed)}", flush=True)
 
     if not allowed:
         return stats
@@ -2592,10 +2585,14 @@ async def sync_owner_once(
         session = _get_telegram_session(config, int(owner_id))
         if not session:
             raise DialogError("Telegram-сессия владельца не найдена.")
+        if _auth_pause.blocked(int(owner_id), session):
+            raise DialogError("Telegram: ожидается переподключение владельца")
         client = TelegramClient(StringSession(session), config.telegram_api_id, config.telegram_api_hash)
         await client.connect()
     try:
         if not await client.is_user_authorized():
+            if owns_client:
+                _auth_pause.reject(int(owner_id), session)
             raise DialogError("Telegram-сессия владельца больше не авторизована.")
         me = await client.get_me()
         if int(me.id) != int(owner_id):
@@ -2668,7 +2665,9 @@ async def sync_owner_once(
                             continue
                         replied = await process_telegram_turn(config, client, entity, state, latest[0], owner_name)
                     except (requests.RequestException, RuntimeError, DialogError) as exc:
-                        print(f"[NeonaStable] owner={int(owner_id)} incoming turn stopped: {provider_failure(exc) or type(exc).__name__}", flush=True)
+                        from neona_inbound_finance import InboundFinanceError
+                        category = exc.reason if isinstance(exc, InboundFinanceError) else (provider_failure(exc) or type(exc).__name__)
+                        print(f"[NeonaStable] owner={int(owner_id)} incoming turn stopped: {category}", flush=True)
                         record_dialog_error(stats)
                     else:
                         stats["replied"] += int(replied)
@@ -2718,20 +2717,6 @@ async def sync_owner_once(
                         record_dialog_error(stats)
                         print(f"[NeonaBoundary] owner={int(owner_id)} stop_save_conflict=true", flush=True)
                 continue
-
-            if diag_this_run:
-                state_last_before = int((state or {}).get("last_incoming_message_id") or 0)
-                print(
-                    f"[NeonaDiag] owner={int(owner_id)} contact={contact_id} "
-                    f"username=@{str(getattr(entity, 'username', '') or '')} "
-                    f"name={str(getattr(entity, 'first_name', '') or '')!r} "
-                    f"allowed_name={str(allowed[contact_id].get('recipient_name') or '')!r} "
-                    f"first_message_id={int(allowed[contact_id].get('message_id') or 0)} "
-                    f"state_exists={state is not None} "
-                    f"state_last_before={state_last_before} "
-                    f"latest_incoming_id={latest_incoming_id}",
-                    flush=True,
-                )
 
             # Восстановление отметки для уже обработанной просьбы позвонить.
             # Это нужно, например, если новая версия с календарной отметкой
@@ -3277,14 +3262,6 @@ async def sync_owner_once(
                         "message_id=43178 reason=targeted_ilya_recovery",
                         flush=True,
                     )
-
-            if diag_this_run:
-                print(
-                    f"[NeonaDiag] owner={int(owner_id)} contact={contact_id} "
-                    f"last_id={last_id} owner_fence_id={owner_fence_id} "
-                    f"new_message_ids={[int(message.id) for message in new_messages]}",
-                    flush=True,
-                )
 
             # ------------------------------------------------------------
             # ПАРТНЁРСКИЙ СТОП-КРАН.
@@ -4073,7 +4050,7 @@ async def sync_owner_once(
             print(
                 f"[NeonaDiag] owner={int(owner_id)} "
                 f"matched_allowed={len(matched_allowed_ids)}/{len(allowed)} "
-                f"missing_allowed_ids={missing_allowed_ids} "
+                f"missing_count={len(missing_allowed_ids)} "
                 f"stats={stats}",
                 flush=True,
             )

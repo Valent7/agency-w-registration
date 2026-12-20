@@ -66,7 +66,7 @@ def check_policy_presence(root: Path = ROOT, env=None) -> list[dict]:
                         "code":"openai_key_missing"})
     # Read configuration; do not infer actual reasoning quality from model name.
     primary = str(env.get("NEONA_DIALOG_MODEL") or "gpt-6.1-sol").strip()
-    neola = "gpt-realtime"
+    neola = "unverified_runtime"
     theo = str(env.get("THEO_MODEL") or "gpt-5.6").strip()
     results.extend([
         {"agent":"Неона","status":"needs_live_quality_test",
@@ -118,7 +118,7 @@ def evaluate_owner(state: dict, tasks: list[dict], day: date) -> dict:
     mode, chat_id = owner_source(state)
     issues, info = [], {}
     if not isinstance(state,dict) or not state:
-        return {"status":"critical","issues":[{"code":"workspace_unavailable"}],
+        return {"status":"critical","issues":[{"code":"workspace_unavailable","severity":"critical"}],
                 "repairs":[],"signals":{}}
     if not isinstance(state.get("passport"),dict):
         issues.append({"code":"target_audience_not_defined","severity":"attention"})
@@ -138,6 +138,9 @@ def evaluate_owner(state: dict, tasks: list[dict], day: date) -> dict:
     if ids and len(set(ids)) != len(ids):
         issues.append({"code":"duplicate_candidate_ids","severity":"critical"})
     if ids and not matches_daily_batch(b,mode,chat_id):
+        # Yesterday's selection can differ from today's preferences. Never relabel history.
+        info["recorded_source"] = b.get("source_mode") if b.get("source_mode") in ("contacts","chats") else "unknown"
+        info["source_review_required"] = True
         issues.append({"code":"daily_batch_source_mismatch","severity":"critical"})
     if b and (len(ids) < 5):
         issues.append({"code":"daily_five_incomplete","severity":"attention",
@@ -299,6 +302,9 @@ def report_owner(owner_id, storage, now, agent_checks) -> dict:
     result={
         "night_date":night_date.isoformat(),"reference_day":day.isoformat(),
         "last_run":timestamp,"last_slot":slot,"status":report["status"],
+        # Separate outstanding quality tests from failures on this particular account.
+        "profile_issue_count":len(report["issues"]),
+        "pending_quality_tests":[c.get("agent") for c in agent_checks if c.get("status")=="needs_live_quality_test"],
         "checks":agent_checks,
         "issues":report["issues"],
         "repairs":report["repairs"],
