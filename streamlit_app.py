@@ -8666,7 +8666,7 @@ if telegram_login_valid or remembered_data:
             if requested and requested != str(member_code):
                 st.warning("Вы открыли приглашение другого партнёра. Изменить можно только свою визитку.")
             render_card(int(telegram_id), str(first_name),
-                        "https://agency-w-journal.onrender.com/?ref=" + str(member_code),
+                        "https://vremya-zhit.com/?ref=" + str(member_code),
                         _require_runtime_secret, card_section)
             if st.button("Вернуться в кабинет", key="wj_back"):
                 for param in ("journal_card", "invitation"):
@@ -14681,7 +14681,7 @@ if telegram_login_valid or remembered_data:
             # journal referral URL from their existing verified member_code.
             st.markdown("**📖 Моя ссылка на журнал «Время жить»:**")
             journal_invite_url = (
-                "https://agency-w-journal.onrender.com/?ref="
+                "https://vremya-zhit.com/?ref="
                 + str(member_code)
             )
             st.code(journal_invite_url, language=None)
