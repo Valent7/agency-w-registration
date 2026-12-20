@@ -409,7 +409,7 @@
     form.append(meetingStatus,checkButton,confirmButton,cancelButton);
     booking.append(bookTitle,node('p','','30 минут · с 10:00 до 20:00 МСК. Выберите время в своём часовом поясе минимум за час, в пределах 30 дней.'),form);
     panel.append(head,log,booking,foot);
-    var open = node('button', 'neona-open', '💬 Спросить Неону');
+    var open = node('button', 'neona-open', '💬 Поговорить с Неоной');
     open.id = 'neona-w-open'; open.type = 'button';
     open.setAttribute('aria-controls','neona-chat-panel');
     open.setAttribute('aria-expanded','false');

@@ -22,6 +22,37 @@ DAYS = ("Новости ИИ", "ИИ для сетевого бизнеса", "�
         "Новости Агентства W", "Практический разбор", "Время, деньги и качество жизни")
 
 
+CHRISTMAS = "Рождественские истории"
+
+
+def story_page(item: dict, page: str) -> str:
+    """Format approved stories using the journal's existing contact widget."""
+    slug = item["slug"]
+    def image(key: str, alt: str) -> str:
+        filename = f"{slug}-{key}"
+        if not (editor.SITE / "assets" / filename).is_file():
+            raise ValueError(f"Нет иллюстрации: {filename}")
+        return f'<img src="/assets/{filename}" alt="{html.escape(alt)}" style="max-width:100%;height:auto;border-radius:12px" loading="lazy">'
+
+    blocks = []
+    for index, paragraph in enumerate(item["paragraphs"]):
+        if index == 0:
+            blocks.append(image("1.png", "Иллюстрация к рождественской истории"))
+        if index == item.get("second_image_before", len(item["paragraphs"]) // 2):
+            blocks.append(image("2.png", "Продолжение рождественской истории"))
+        for line in paragraph.splitlines():
+            tag = "h2" if line in item.get("headings", []) else "p"
+            blocks.append(f"<{tag}>{html.escape(line)}</{tag}>")
+    if item.get("letter"):
+        blocks.append('<h2>Давайте познакомимся</h2><div style="width:155px;float:left;margin:0 20px 10px 0">' +
+                      image("author.jpg", "Валентина Полесски") + "</div>")
+        blocks.extend(f"<p>{html.escape(line)}</p>" for line in item["letter"])
+        blocks.append('<p style="clear:both;color:#e3ba64">С теплом, Валентина Полесски<br>Основатель Агентства W</p>')
+    blocks.append('<p style="margin:32px 0 90px;color:#ffdf99">' + html.escape(item["cta"]) + '</p>')
+    page = page[:page.index('<div class="article-body">')] + "".join(blocks) + page[page.index('</main>'):]
+    return page.replace("<main>", "<main data-story>").replace("reader-contact.js\"", "reader-contact.js?v=editions1\"")
+
+
 def check_sources(item: dict, day: dt.date) -> str:
     """Check evidence structure and news freshness. Factual review is done upstream."""
     links, hosts = [], set()
@@ -58,14 +89,15 @@ def render_media(item: dict, day: dt.date) -> str:
 
 
 def build(item: dict, out: Path, day: dt.date) -> None:
-    if item["date"] != day.isoformat() or item["category"] != DAYS[day.weekday()]:
+    story = item["category"] == CHRISTMAS
+    if item["date"] != day.isoformat() or (not story and item["category"] != DAYS[day.weekday()]):
         raise ValueError("Дата или рубрика не совпадают с планом")
     slug = item["slug"]
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
         raise ValueError("Некорректный адрес")
     editor.validate(item)
-    sources = check_sources(item, day)
-    media = render_media(item, day)
+    sources = "" if story else check_sources(item, day)
+    media = "" if story else render_media(item, day)
     feed = editor.load_json(editor.FEED)
     route = f"editorial/{slug}.html"
     dest = ROOT + route
@@ -93,7 +125,7 @@ def build(item: dict, out: Path, day: dt.date) -> None:
     start = page.index('<div class="cta">')
     end = page.index('</main>', start)
     action = f'<div class="cta"><a href="{editor.TIME_URL}">{html.escape(item["cta"])}</a></div>'
-    page = page[:start] + media + sources + action + page[end:]
+    page = story_page(item, page) if story else page[:start] + media + sources + action + page[end:]
     if f'rel="canonical" href="{dest}"' not in page:
         raise ValueError("Неверный основной адрес")
     entries.insert(0, {**{k:item[k] for k in ("slug","title","date","category","summary")},

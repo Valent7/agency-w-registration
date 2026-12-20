@@ -52,7 +52,7 @@
   }
   if (location.pathname==='/privacy.html'||location.pathname==='/privacy') return;
   const target = document.querySelector("main");
-  if (!target || document.getElementById("reader-connection")) return;
+  if (!target || target.hasAttribute("data-story") || document.getElementById("reader-connection")) return;
 
   const style = document.createElement("style");
   style.textContent = [
@@ -105,7 +105,7 @@
   actions.append(contact, calc);
   const note = document.createElement("p");
   note.className = "reader-note";
-  note.textContent = "Можете написать через VK по кнопке выше или открыть чат «Спросить Неону» прямо на этой странице — без регистрации. Журнал остаётся бесплатным.";
+  note.textContent = "Можете написать через VK по кнопке выше или открыть чат «Поговорить с Неоной» прямо на этой странице — без регистрации. Журнал остаётся бесплатным.";
   panel.append(small, title, text, actions, note);
   section.appendChild(panel);
   target.appendChild(section);
@@ -120,7 +120,7 @@
   if (/^\/privacy(?:\.html)?$/.test(location.pathname) || document.getElementById("agency-w-neona-loader")) return;
   var script = document.createElement("script");
   script.id = "agency-w-neona-loader";
-  script.src = "/assets/neona-journal.js?v=card2";
+  script.src = "/assets/neona-journal.js?v=editions1";
   script.async = true;
   document.head.appendChild(script);
 }());
