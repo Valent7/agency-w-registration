@@ -28,6 +28,7 @@ class BudgetLimitReached(InboundFinanceError):
 class InboundFinance:
     def __init__(self, owner_id, contact_id, message_id, *, source="telegram-inbound"):
         self.owner_id = owner_id
+        self.provider_started = False
         self.event = f"{source}:{owner_id}:{contact_id}:{message_id}"
 
     def request_text(self, config, model, instructions, text, *, purpose="text", image_count=0, max_output=900):
@@ -98,6 +99,7 @@ class InboundFinance:
             raise BudgetLimitReached("Недостаточно бюджета для резерва.")
         if status != "reserved":
             raise InboundFinanceError("Резерв отклонён или запрос уже был начат.")
+        self.provider_started = True
         usage = StoryUsage()
         try:
             result = usage.request(kind, url, price=price, **kwargs)
