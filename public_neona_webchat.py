@@ -20,7 +20,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 
 _ALLOWED_ORIGINS = frozenset((
     "https://agency-w-time.onrender.com",
-    "https://agency-w-journal.onrender.com",
+    "https://agency-w-journal.onrender.com", "https://vremya-zhit.com",
 ))
 _EMAIL = "polesski.immobilien@gmail.com"
 _GUARD = threading.Lock()

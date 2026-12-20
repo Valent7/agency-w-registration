@@ -17,7 +17,7 @@ from public_neona_booking import verify
 
 _ORIGINS = frozenset((
     "https://agency-w-time.onrender.com",
-    "https://agency-w-journal.onrender.com",
+    "https://agency-w-journal.onrender.com", "https://vremya-zhit.com",
 ))
 _TYPES = {
     "audio/webm": ("voice.webm", b"\x1a\x45\xdf\xa3"),

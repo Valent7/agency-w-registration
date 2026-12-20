@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import requests
 from starlette.responses import JSONResponse, Response
 
-ORIGINS = frozenset(("https://agency-w-time.onrender.com", "https://agency-w-journal.onrender.com"))
+ORIGINS = frozenset(("https://agency-w-time.onrender.com", "https://agency-w-journal.onrender.com", "https://vremya-zhit.com"))
 TZ_CHOICES = ("Europe/Moscow", "Europe/Berlin", "Europe/London", "Asia/Almaty",
               "Asia/Astana", "Asia/Tbilisi", "Asia/Yerevan", "Asia/Tashkent", "America/New_York")
 FORMATS = ("Zoom", "Telegram", "WhatsApp")
