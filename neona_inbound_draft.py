@@ -391,20 +391,94 @@ def _reviewed_reply(owner_id, contact_id, message, attempt):
     if not isinstance(reply, str) or not reply or stop_requested(incoming):
         return ""
     material = "\0".join((str(owner_id), str(contact_id), str(message.id), incoming, reply))
-    if hashlib.sha256(material.encode()).hexdigest() != "42648bd022dc99faa841b77cbb5e1c421e48daf1decaf7cc3e040e5585568d37":
+    if hashlib.sha256(material.encode()).hexdigest() != "0c5befd4b2e9668fbcaac969ca3b768ac192621f8b43a02d39fffbc7e880195d":
         return ""
     return reply
 
 
-async def _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity):
-    # Persist the terminal state before notifying the owner. Never release a claim.
-    attempts[str(message_id)] = {"status": "generation_failed", "reason": "budget_limit"}
+# Only an explicit rejection before any provider call is replayable. Use
+# the existing periodic scan and versioned row, including across restarts.
+_BUDGET_DELAYS = (240, 540, 840, 1740, 2640)
+_MAX_WAIT = 2 * 3600
+
+
+def _now():
+    return int(datetime.now(core.UTC).timestamp())
+
+
+def _signature(message):
+    import hashlib
+    raw = str(getattr(message, "message", "") or "")
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _same_input(message, attempt):
+    return not getattr(message, "edit_date", None) and attempt.get("input") == _signature(message)
+
+
+async def _alert(client, owner_id, entity, message_id, label):
+    # Never notify a prospect, even if a different account was connected.
+    from neonia_delegation_policy import PILOT_OWNER
+    from telethon.utils import get_display_name
+    try:
+        if int(owner_id) != PILOT_OWNER or int((await client.get_me()).id) != PILOT_OWNER:
+            return False
+        name = " ".join(get_display_name(entity).split())[:72] or "Собеседник"
+        receipt = await client.send_message(
+            "me", f"Неона · {name}\n{label}\nПроверьте чат в Telegram. Сообщение {message_id}.",
+            parse_mode=None, link_preview=False)
+        return bool(getattr(receipt, "id", None))
+    except Exception as exc:
+        if core._flood_wait_seconds(exc):
+            raise
+        print("[NeonaStable] alert_failed", type(exc).__name__, flush=True)
+        return False
+
+
+async def _attention(config, row, client, entity, mid, reason, label):
+    ctx = dict(row["context"])
+    attempts = dict(ctx.get("inbound_draft_attempts") or {})
+    old = attempts.get(str(mid), {})
+    if old.get("status") in {"sent", "no_reply"} or old.get("alerted"):
+        return
+    attempts[str(mid)] = {**old, "reason": reason, "alerted": True,
+                          "status": "delivery_unknown" if reason == "delivery_unknown" else "generation_failed"}
+    updated = {**ctx, "neona_owner_attention": True, "inbound_draft_attempts": attempts}
+    saved = _save_attempt(config, row, updated)
+    print("[NeonaStable] owner_attention", reason, flush=True)
+    if not await _alert(client, row["owner_telegram_id"], entity, mid, label):
+        attempts[str(mid)] = {**attempts[str(mid)], "alerted": False, "notify_after": _now()+240}
+        _save_attempt(config, saved, updated)
+
+
+async def _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity,
+                       *, message=None, prior=None, can_retry=False):
+    key = str(message_id)
+    prior = prior or {}
+    count = int(prior.get("checks", 0))
+    now = _now()
+    deadline = int(prior.get("until", now + _MAX_WAIT))
+    pending = (can_retry and message is not None and not getattr(message, "edit_date", None)
+               and count < len(_BUDGET_DELAYS) and now + _BUDGET_DELAYS[count] < deadline)
+    if pending:
+        attempts[key] = {"status": "waiting_budget", "reason": "budget_limit",
+                         "checks": count+1, "after": now+_BUDGET_DELAYS[count],
+                         "until": deadline, "input": _signature(message),
+                         "notified": bool(prior.get("notified"))}
+    else:
+        attempts[key] = {"status": "generation_failed", "reason": "budget_limit"}
     updated = {**context, "inbound_draft_attempts": attempts,
                "neona_owner_attention": True, "neona_budget_notice_id": int(message_id)}
-    _save_attempt(config, claimed, updated)
-    print("[NeonaStable] inbound_budget_limit", flush=True)
-    updated.pop("owner_notice_sent", None)
-    await rep.saved_notice(client, owner_id, entity, message_id, updated)
+    saved = _save_attempt(config, claimed, updated)
+    print("[NeonaStable] inbound_budget_limit pending=", pending, flush=True)
+    if pending:
+        if not prior.get("notified") and await _alert(client, owner_id, entity, message_id,
+                "Не хватает лимита. Проверю его повторно. Если ответите сами, я остановлюсь."):
+            attempts[key] = {**attempts[key], "notified": True}
+            _save_attempt(config, saved, updated)
+    else:
+        updated.pop("owner_notice_sent", None)
+        await rep.saved_notice(client, owner_id, entity, message_id, updated)
 
 
 async def process_telegram_turn(config, client, entity, state, message, owner_name):
@@ -431,74 +505,94 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
         return False
 
     context.pop("neona_owner_attention", None)
+    context.pop("neona_budget_notice_id", None)
     attempts = dict(context.get("inbound_draft_attempts") or {})
     event = str(message_id)
     reviewed = ""
-    if event in attempts:
+    prior = attempts.get(event) or {}
+    now = _now()
+    retry = prior.get("status") == "waiting_budget"
+    if retry:
+        if int(context.get("telegram_boundary_checked_id") or 0) != message_id:
+            return False
+        if now >= prior["until"] or not _same_input(message, prior):
+            await _attention(config, state, client, entity, message_id, "stale",
+                             "Время ожидания истекло или сообщение изменилось. Нужен ваш ответ.")
+            return False
+        if now < prior["after"]:
+            return False
+    elif (prior.get("status") in {"attempted", "ready", "sending"} and prior.get("started")
+          and now - prior["started"] >= 600) or (prior.get("notify_after") and now >= prior["notify_after"]):
+        uncertain = prior.get("status") in {"sending", "delivery_unknown"}
+        await _attention(config, state, client, entity, message_id,
+                         "delivery_unknown" if uncertain else "interrupted",
+                         "Нет подтверждения ответа. Автоматический повтор остановлен.")
+        return False
+    elif event in attempts:
         reviewed = _reviewed_reply(owner_id, contact_id, message, attempts[event])
         if (not reviewed or state.get("stage") != "idle"
                 or int(context.get("telegram_boundary_checked_id") or 0) != message_id):
             return False
     context["recent_dialog_text"] = await _recent_context(client, entity, state, message_id)
-    attempts[event] = {"status": "attempted"}
+    attempts[event] = {"status": "attempted", "started": now}
     claimed = _save_attempt(config, state, {**context, "inbound_draft_attempts": attempts})
-    scoped = replace(dedicated_config(config, draft_only=False),
-                     inbound_finance=InboundFinance(owner_id, contact_id, message_id))
+    finance = InboundFinance(owner_id, contact_id, message_id)
     try:
+        scoped = replace(dedicated_config(config, draft_only=False), inbound_finance=finance)
         text = (await core._incoming_message_text(scoped, message)).strip()
-    except BudgetLimitReached:
-        await _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity)
-        raise
-    if not text:
-        return False
-    if text.startswith("[Видео."):
-        context = core._video_cache_put(context, message_id, status="ok", text=text[:3200])
-        claimed = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
-    elif stop_requested(text):
-        save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
-        return False
-    if reviewed:
-        reply, stage, greeted = reviewed, "idle", True
-        updated = {**context, "neona_v3_last_intent": "identity", "neona_v3_last_action": "continue",
-                   "neona_v3_last_reason": "Ответ согласован владельцем"}
-    elif _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
-        reply = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
-        stage, greeted = "idle", bool(state.get("greeted"))
-        updated = {**context, "telegram_meeting_declined": True}
-    else:
-        name = core._first_name(entity, str(context.get("recipient_name") or ""))
-        try:
+        if not text:
+            await _attention(config, claimed, client, entity, message_id, "unreadable",
+                             "Не удалось прочитать сообщение. Нужен ваш ответ.")
+            return False
+        if text.startswith("[Видео."):
+            context = core._video_cache_put(context, message_id, status="ok", text=text[:3200])
+            claimed = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
+        elif stop_requested(text):
+            save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
+            return False
+        if reviewed:
+            reply, stage, greeted = reviewed, "idle", True
+            updated = {**context, "neona_v3_last_intent": "answer", "neona_v3_last_action": "continue",
+                       "neona_v3_last_reason": "Ответ согласован владельцем"}
+        elif _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
+            reply = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
+            stage, greeted = "idle", bool(state.get("greeted"))
+            updated = {**context, "telegram_meeting_declined": True}
+        else:
+            name = core._first_name(entity, str(context.get("recipient_name") or ""))
             reply, stage, greeted, updated = core._process_message(
                 scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
                 text[:4000], message.date, {**state, "context": context},
             )
-        except BudgetLimitReached:
-            await _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity)
+            if stage == "contact_closed" or updated.get("contact_dialog_closed"):
+                save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
+                return False
+            reply = _communication_reply(core._sanitize_outbound_reply(reply), text, context, stage, updated)
+            if stage == "awaiting_meeting_consent" and not (_is_meeting_offer(reply) or rep.offer(reply)):
+                stage = "idle"
+            elif not reply and stage == "invited_to_meeting":
+                stage, greeted, updated = state.get("stage", "idle"), bool(state.get("greeted")), context
+    except BudgetLimitReached:
+        await _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity,
+                           message=message, prior=prior, can_retry=not finance.provider_started and not reviewed)
+        raise
+    except Exception as exc:
+        if core._flood_wait_seconds(exc):
             raise
-        except requests.HTTPError as exc:
-            reason = provider_failure(exc)
-            if reason:
-                # No release or replay of a claimed turn. Keep a safe reason for monitoring.
-                attempts[event] = {"status": "generation_failed", "reason": reason}
-                _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
-            raise
-        if stage == "contact_closed" or updated.get("contact_dialog_closed"):
-            save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
-            return False
-        reply = _communication_reply(core._sanitize_outbound_reply(reply), text, context, stage, updated)
-        if stage == "awaiting_meeting_consent" and not (_is_meeting_offer(reply) or rep.offer(reply)):
-            stage = "idle"
-        elif not reply and stage == "invited_to_meeting":
-            stage, greeted, updated = state.get("stage", "idle"), bool(state.get("greeted")), context
+        await _attention(config, claimed, client, entity, message_id,
+                         provider_failure(exc) or "processing_error",
+                         "Не удалось подготовить ответ. Нужен ваш ответ.")
+        raise core.DialogError("Обработка остановлена до отправки.") from exc
     if not reply:
         if updated.get("neona_owner_attention") and not updated.get("contact_dialog_closed"):
+            updated.pop("owner_notice_sent", None)
             await rep.saved_notice(client, owner_id, entity, message_id, updated)
         attempts[event] = {"status": "no_reply"}
         _save_attempt(config, claimed, {**context, **updated, "inbound_draft_attempts": attempts},
                       stage=stage, greeted=greeted, last_incoming_message_id=message_id)
         return False
 
-    attempts[event] = {"status": "ready", "text": reply}
+    attempts[event] = {"status": "ready", "text": reply, "started": _now()}
     prepared = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
     if not await _latest_is(client, entity, message_id):
         latest_state = core._dialog_state(config, owner_id, contact_id)
@@ -507,7 +601,7 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     current = core._dialog_state(config, owner_id, contact_id)
     if not followup_allowed(current, contact_id) or current.get("updated_at") != prepared["updated_at"]:
         return False
-    attempts[event] = {"status": "sending", "text": reply}
+    attempts[event] = {"status": "sending", "text": reply, "started": _now()}
     sending = _save_attempt(config, prepared, {**context, "inbound_draft_attempts": attempts})
     peer = await client.get_input_entity(entity)
     if not await _latest_is(client, entity, message_id):
@@ -526,15 +620,28 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
                                    {"status": "owner_approved_once", "text": reviewed}) != reviewed):
             return False
     random_id = randbits(63)
-    receipt = await client(SendMessageRequest(
-        peer=peer, message=reply, random_id=random_id, no_webpage=True,
-    ))
-    reply_id = receipt.id if isinstance(receipt, UpdateShortSentMessage) else next((
-        item.id for item in getattr(receipt, "updates", [])
-        if isinstance(item, UpdateMessageID) and item.random_id == random_id
-    ), 0)
-    if not reply_id or not await core._verified_sent_message(client, entity, contact_id, reply_id):
-        raise core.DialogError("Отправка ответа Неоны не подтверждена.")
+    if retry:
+        latest = await client.get_messages(entity, limit=1)
+        if (not latest or latest[0].out or latest[0].sender_id != contact_id
+                or int(latest[0].id) != message_id or not _same_input(latest[0], prior)):
+            return False
+    try:
+        receipt = await client(SendMessageRequest(
+            peer=peer, message=reply, random_id=random_id, no_webpage=True,
+        ))
+        reply_id = receipt.id if isinstance(receipt, UpdateShortSentMessage) else next((
+            item.id for item in getattr(receipt, "updates", [])
+            if isinstance(item, UpdateMessageID) and item.random_id == random_id
+        ), 0)
+        if not reply_id or not await core._verified_sent_message(client, entity, contact_id, reply_id):
+            raise core.DialogError("Отправка ответа Неоны не подтверждена.")
+    except Exception as exc:
+        if core._flood_wait_seconds(exc):
+            raise
+        await _attention(config, sending, client, entity, message_id, "delivery_unknown",
+                         "Telegram не подтвердил отправку. Чтобы избежать дубля, повтор отключён.")
+        # Let the worker apply its normal Telegram flood/connection handling.
+        raise
     if updated.get("neona_owner_attention"):
         await rep.saved_notice(client, owner_id, entity, message_id, updated)
     attempts[event] = {"status": "sent", "reply_id": reply_id}
