@@ -20,6 +20,8 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from html.parser import HTMLParser
+from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "journal-public"
@@ -28,7 +30,7 @@ FEED = SITE / "editorial" / "feed.json"
 DRAFTS = EDITOR / "drafts"
 TOPICS = EDITOR / "topics.json"
 MODEL = os.getenv("JOURNAL_MODEL", "gpt-4.1")
-SITE_URL = "https://agency-w-journal.onrender.com"
+SITE_URL = "https://vremya-zhit.com"
 TIME_URL = "https://agency-w-time.onrender.com/"
 
 
@@ -51,7 +53,7 @@ def choose_topic() -> dict:
         slug = str(topic.get("slug", ""))
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
             raise EditorialError(f"Некорректный slug: {slug!r}")
-        if slug not in published and slug not in drafts:
+        if slug not in published and slug not in drafts and not (SITE / "editorial" / (slug + ".html")).exists():
             return topic
     raise EditorialError("Темы из редакционного плана закончились; нужен новый список.")
 
@@ -185,15 +187,67 @@ h1{{font:normal clamp(35px,5vw,55px)/1.18 Georgia,serif;margin:16px 0 26px}}
 """
 
 
+class PageMetadata(HTMLParser):
+    """Read the actual public page, including articles absent from the news feed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.canonicals: list[str] = []
+        self.hidden = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {name: value or "" for name, value in attrs}
+        if tag == "link" and "canonical" in values.get("rel", "").lower().split():
+            self.canonicals.append(values.get("href", ""))
+        if tag == "meta" and values.get("name", "").lower() in {"robots", "googlebot"}:
+            directives = values.get("content", "").lower().replace(",", " ").split()
+            self.hidden |= bool({"noindex", "none"}.intersection(directives))
+
+
+def replace_text(path: Path, data: str) -> None:
+    """Replace one complete file at a time, keeping a failed write out of production."""
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        pending.write_text(data, encoding="utf-8")
+        pending.chmod(0o644)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def write_sitemap(feed: dict) -> None:
-    """List only published, canonical journal pages; exclude referral URLs."""
-    pages = [(SITE_URL + "/", None)]
+    """The feed supplies dates only. The published articles define the inventory."""
+    dates = {}
     for entry in feed.get("articles", []):
-        url = str(entry.get("url", ""))
         stamp = str(entry.get("date", ""))
-        if re.fullmatch(r"editorial/[a-z0-9-]+\.html", url):
-            pages.append((SITE_URL + "/" + url,
-                          stamp if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp) else None))
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp):
+            try:
+                dt.date.fromisoformat(stamp)
+            except ValueError:
+                continue
+            dates[str(entry.get("url", ""))] = stamp
+    pages = [(SITE_URL + "/", None)]
+    folder = SITE / "editorial"
+    if not folder.is_dir() or folder.is_symlink():
+        raise EditorialError("Каталог публикаций недоступен.")
+    for path in sorted(folder.iterdir()):
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*\.html", path.name):
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(SITE).as_posix()
+        url = SITE_URL + "/" + relative
+        meta = PageMetadata()
+        meta.feed(path.read_text(encoding="utf-8"))
+        meta.close()
+        if meta.hidden:
+            continue
+        if meta.canonicals != [url]:
+            raise EditorialError(f"Проверьте основной адрес статьи: {relative}")
+        pages.append((url, dates.get(relative)))
+    if len(pages) == 1:
+        raise EditorialError("Нет опубликованных статей. Карта сайта сохранена без изменений.")
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
     for url, lastmod in pages:
@@ -201,10 +255,12 @@ def write_sitemap(feed: dict) -> None:
                      + ("<lastmod>" + lastmod + "</lastmod>" if lastmod else "")
                      + "</url>")
     lines.append("</urlset>")
-    (SITE / "sitemap.xml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    replace_text(SITE / "sitemap.xml", "\n".join(lines) + "\n")
 
 
 def publish(article: dict, topic: dict, *, automatic: bool = True) -> Path:
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", topic["slug"]):
+        raise EditorialError("Некорректный адрес статьи.")
     # The operating policy requires deliberate activation only after a reviewed pilot.
     if automatic and os.getenv("JOURNAL_AUTOPUBLISH") != "1":
         raise EditorialError("Публикация отключена: JOURNAL_AUTOPUBLISH должен быть 1.")
@@ -223,8 +279,15 @@ def publish(article: dict, topic: dict, *, automatic: bool = True) -> Path:
             "category": topic["category"], "date": stamp,
             "url": f"editorial/{slug}.html", "origin": "editorial_plan"}
     feed["articles"].insert(0, item)
-    FEED.write_text(json.dumps(feed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    write_sitemap(feed)
+    previous = FEED.read_text(encoding="utf-8")
+    try:
+        replace_text(FEED, json.dumps(feed, ensure_ascii=False, indent=2) + "\n")
+        write_sitemap(feed)
+    except (OSError, ValueError, EditorialError):
+        path.unlink(missing_ok=True)
+        if FEED.read_text(encoding="utf-8") != previous:
+            replace_text(FEED, previous)
+        raise
     return path
 
 
