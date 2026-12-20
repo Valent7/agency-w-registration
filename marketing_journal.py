@@ -7,7 +7,7 @@ from unicodedata import normalize
 import requests
 
 
-JOURNAL_URL = "https://agency-w-journal.onrender.com/"
+JOURNAL_URL = "https://vremya-zhit.com/"
 FEED_PATH = "editorial/feed.json"
 JOURNAL_FORMATS = (
     ("Экспертная статья", "Разобрать одну повторяющуюся задачу"),
