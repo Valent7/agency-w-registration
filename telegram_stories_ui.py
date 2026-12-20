@@ -201,16 +201,28 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
         audio_path = tmpdir / "story_audio.mp3"
         video_path.write_bytes(raw_video)
 
-        # Sample beginning, middle-ish and later moments. Failed timestamps are
-        # harmless on very short clips; at least the first valid frame remains.
-        timestamps = (0.2, 2.5, 5.0, 8.0) if max_audio_seconds is None else (0.2, 3.0, 12.0, 24.0)
+        # Read only container metadata, then sample the whole duration.
+        timestamps = (0, 2.5, 8.0, 24.0)
+        try:
+            probe = subprocess.run(
+                [ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", "file",
+                 "-format_whitelist", "mov,matroska,webm", "-i", str(video_path)],
+                capture_output=True, timeout=4, check=False)
+            match = re.search(rb"Duration: (\d+):(\d+):([\d.]+)", probe.stderr)
+            if match:
+                h, m, s = map(float, match.groups())
+                duration = min(120, h * 3600 + m * 60 + s)
+                if duration > 0:
+                    timestamps = tuple(duration * f for f in (0, .32, .64, .93))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
         for index, seconds in enumerate(timestamps, start=1):
             frame_path = tmpdir / f"frame_{index}.jpg"
             try:
                 subprocess.run(
                     [
                         ffmpeg, "-y", "-loglevel", "error",
-                        "-ss", str(seconds), "-i", str(video_path),
+                        "-ss", str(seconds), "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-i", str(video_path),
                         "-frames:v", "1", "-vf", "scale='min(768,iw)':-2",
                         "-q:v", "4", str(frame_path),
                     ],
@@ -232,7 +244,7 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
             subprocess.run(
                 [
                     ffmpeg, "-y", "-loglevel", "error",
-                    "-i", str(video_path), "-vn",
+                    "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-i", str(video_path), "-vn",
                     *(["-t", str(max_audio_seconds)] if max_audio_seconds is not None else []),
                     "-ac", "1", "-ar", "16000", "-b:a", "48k",
                     str(audio_path),
@@ -242,7 +254,8 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
                 stderr=subprocess.DEVNULL,
                 timeout=40,
             )
-            transcript = (transcribe or _transcribe_story_audio)(audio_path)
+            if audio_path.exists() and audio_path.stat().st_size:
+                transcript = (transcribe or _transcribe_story_audio)(audio_path)
         except Exception:
             transcript = ""
 
@@ -250,7 +263,7 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
     unique: list[dict[str, str]] = []
     seen: set[str] = set()
     for frame in frames:
-        marker = str(frame.get("preview_b64") or "")[:160]
+        marker = str(frame.get("preview_b64") or "")
         if not marker or marker in seen:
             continue
         seen.add(marker)
