@@ -7355,20 +7355,9 @@ def render_telegram_connection(expected_telegram_id):
     unavailable_key = f"telegram_code_unavailable_{expected_telegram_id}"
     password_step_key = f"telegram_needs_password_{expected_telegram_id}"
 
-    if connected_key not in st.session_state:
-        try:
-            existing_session = load_telegram_session_from_supabase(
-                expected_telegram_id
-            )
-        except Exception:
-            existing_session = ""
-
-        st.session_state[connected_key] = bool(existing_session)
-
-    if st.session_state[connected_key]:
-        st.success("🟢 Telegram подключён")
-        return True
-
+    # The outer panel decides whether to open this form. A saved session may be revoked.
+    if st.session_state.get(f"tg_replace_{expected_telegram_id}"):
+        st.caption("Прежняя запись сохранится до подтверждения вашего аккаунта. Код вводите только здесь. Никому его не пересылайте.")
     st.subheader("Подключение рабочего Telegram")
 
     st.write(
@@ -7446,7 +7435,7 @@ def render_telegram_connection(expected_telegram_id):
                 if _telegram_code_unavailable(exc):
                     st.warning(_telegram_code_unavailable_message())
                 else:
-                    st.error(f"Не удалось отправить код: {exc}")
+                    st.error("Telegram не подтвердил операцию. Проверьте подключение и повторите позже.")
 
         return False
 
@@ -7501,6 +7490,8 @@ def render_telegram_connection(expected_telegram_id):
                 )
 
                 st.session_state[connected_key] = True
+                st.session_state.pop(f"tg_replace_{expected_telegram_id}", None)
+                st.session_state.pop(f"telegram_panel_open_{expected_telegram_id}", None)
                 for key in (
                     requested_phone_key, pending_key, hash_key, delivery_key,
                     next_delivery_key, timeout_key, deadline_key, unavailable_key,
@@ -7513,7 +7504,7 @@ def render_telegram_connection(expected_telegram_id):
                 st.error("Неверный пароль двухэтапной защиты.")
 
             except Exception as exc:
-                st.error(f"Не удалось подключить Telegram: {exc}")
+                st.error("Telegram не подтвердил операцию. Проверьте подключение и повторите позже.")
 
         return False
 
@@ -7642,7 +7633,7 @@ def render_telegram_connection(expected_telegram_id):
                 st.session_state[unavailable_key] = True
                 st.warning(_telegram_code_unavailable_message())
             else:
-                st.error(f"Не удалось повторно запросить код: {exc}")
+                st.error("Telegram не подтвердил операцию. Проверьте подключение и повторите позже.")
 
     if restart_col.button(
         "↩️ Начать подключение заново",
@@ -7701,6 +7692,8 @@ def render_telegram_connection(expected_telegram_id):
             )
 
             st.session_state[connected_key] = True
+            st.session_state.pop(f"tg_replace_{expected_telegram_id}", None)
+            st.session_state.pop(f"telegram_panel_open_{expected_telegram_id}", None)
             for key in (
                 requested_phone_key, pending_key, hash_key, delivery_key,
                 next_delivery_key, timeout_key, deadline_key, unavailable_key,
@@ -7721,7 +7714,7 @@ def render_telegram_connection(expected_telegram_id):
             st.error("Срок действия кода закончился. Получите новый код.")
 
         except Exception as exc:
-            st.error(f"Не удалось подтвердить код: {exc}")
+            st.error("Telegram не подтвердил операцию. Проверьте подключение и повторите позже.")
 
     return False
 
@@ -8691,22 +8684,37 @@ if telegram_login_valid or remembered_data:
         # Рабочий Telegram для Неонии — отдельное подключение и НЕ является шлюзом входа.
         # Если с Telegram-кодом есть проблема, партнёр всё равно может пользоваться сайтом,
         # а подключение Telegram завершить позже.
+        # Never treat a stored credential as proof of a live connection.
+        uid = int(telegram_id)
+        replace_key = f"tg_replace_{uid}"
+        panel_key = f"telegram_panel_open_{uid}"
+        telegram_connected = False
         try:
-            existing_telegram_session = load_telegram_session_from_supabase(
-                int(telegram_id)
-            )
+            existing_telegram_session = load_telegram_session_from_supabase(uid)
         except Exception:
-            existing_telegram_session = ""
-
-        if existing_telegram_session:
+            existing_telegram_session = None
+        if existing_telegram_session is None:
+            st.warning("Не удалось проверить сохранённое подключение Telegram. Обновите страницу позже. Кабинет доступен.")
+        elif existing_telegram_session and not st.session_state.get(replace_key):
             telegram_connected = True
-            st.session_state[f"telegram_connected_{int(telegram_id)}"] = True
-            _render_connected_channel_card(
-                "Telegram",
-                "Рабочий Telegram подключён. Неония может работать с доступными контактами и чатами.",
-                "✅ Telegram подключён",
-            )
+            st.session_state[f"telegram_connected_{uid}"] = True
+            with st.container(border=True):
+                st.markdown("#### Telegram")
+                st.caption("Подключение сохранено. Если Неона перестала отвечать или вы завершили сеанс в Telegram, подтвердите аккаунт заново.")
+                if st.button("Подключить Telegram заново", key=f"tg_replace_start_{uid}"):
+                    st.session_state[replace_key] = True
+                    st.session_state[panel_key] = True
+                    st.rerun()
         else:
+            if st.session_state.get(replace_key):
+                if st.button("Отменить переподключение", key=f"tg_replace_cancel_{uid}"):
+                    # Clear pending credentials only. Preserve retry deadlines and the saved session.
+                    for prefix in ("tg_replace", "telegram_panel_open", "telegram_phone_code_hash",
+                                   "telegram_pending_session", "telegram_requested_phone",
+                                   "telegram_needs_password", "telegram_code_delivery",
+                                   "telegram_code_next_delivery", "telegram_code_timeout"):
+                        st.session_state.pop(f"{prefix}_{uid}", None)
+                    st.rerun()
             # На телефонах не используем st.expander для Telegram-авторизации:
             # после переключения в приложение Telegram и обратно мобильный браузер
             # иногда оставляет вложенные поля/кнопки некликабельными.
@@ -8715,7 +8723,7 @@ if telegram_login_valid or remembered_data:
 
             # Если пользователь уже дошёл до 2FA, панель должна оставаться открытой
             # автоматически — пароль нельзя прятать обратно под раскрывающийся блок.
-            if st.session_state.get(telegram_password_key, False):
+            if st.session_state.get(telegram_password_key, False) or st.session_state.get(replace_key):
                 st.session_state[telegram_panel_key] = True
 
             with st.container(border=True):
@@ -8739,6 +8747,7 @@ if telegram_login_valid or remembered_data:
 
                     if (
                         not telegram_connected
+                        and not st.session_state.get(replace_key)
                         and not st.session_state.get(telegram_password_key, False)
                         and st.button(
                             "Свернуть подключение Telegram",
