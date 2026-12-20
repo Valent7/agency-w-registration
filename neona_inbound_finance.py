@@ -18,7 +18,11 @@ _STANDARD_RATES = {
 
 
 class InboundFinanceError(RuntimeError):
-    pass
+    def __init__(self, message, *, reason="finance_error"):
+        super().__init__(message)
+        self.reason = reason if reason in (
+            "limit_reached", "already_reserved", "no_budget", "usage_unconfirmed",
+        ) else "finance_error"
 
 
 class InboundFinance:
@@ -89,13 +93,14 @@ class InboundFinance:
 
     def _request(self, slot, category, estimate, kind, price, url, **kwargs):
         operation = str(uuid5(NAMESPACE_URL, f"{self.event}:{slot}"))
-        if reserve_neona(self.owner_id, operation, category, estimate) != "reserved":
-            raise InboundFinanceError("Резерв отклонён или запрос уже был начат.")
+        reservation = reserve_neona(self.owner_id, operation, category, estimate)
+        if reservation != "reserved":
+            raise InboundFinanceError("Резерв отклонён или запрос уже был начат.", reason=reservation)
         usage = StoryUsage()
         try:
             result = usage.request(kind, url, price=price, **kwargs)
         finally:
             usage.settle(self.owner_id, operation)
         if usage.calls[-1]["actual_nusd"] is None:
-            raise InboundFinanceError("Расход не подтверждён, резерв сохранён.")
+            raise InboundFinanceError("Расход не подтверждён, резерв сохранён.", reason="usage_unconfirmed")
         return result
