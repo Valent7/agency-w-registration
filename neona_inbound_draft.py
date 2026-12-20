@@ -382,7 +382,7 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     from secrets import randbits
     from telethon.tl.functions.messages import SendMessageRequest
     from telethon.tl.types import UpdateMessageID, UpdateShortSentMessage
-    from neona_inbound_finance import InboundFinance
+    from neona_inbound_finance import InboundFinance, InboundFinanceError
 
     contact_id = int(entity.id)
     owner_id = int(state["owner_telegram_id"])
@@ -410,7 +410,18 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
     claimed = _save_attempt(config, state, {**context, "inbound_draft_attempts": attempts})
     scoped = replace(dedicated_config(config, draft_only=False),
                      inbound_finance=InboundFinance(owner_id, contact_id, message_id))
-    text = (await core._incoming_message_text(scoped, message)).strip()
+
+    def record_finance_failure(error):
+        # Keep the existing claim. Never advance the inbound fence or retry it.
+        attempts[event] = {"status": "generation_failed", "reason": error.reason}
+        _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
+        print(f"[NeonaStable] inbound_finance={error.reason}", flush=True)
+
+    try:
+        text = (await core._incoming_message_text(scoped, message)).strip()
+    except InboundFinanceError as exc:
+        record_finance_failure(exc)
+        raise
     if not text:
         return False
     if text.startswith("[Видео."):
@@ -430,6 +441,9 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
                 scoped, owner_id, owner_name, contact_id, name, str(getattr(entity, "username", "") or ""),
                 text[:4000], message.date, {**state, "context": context},
             )
+        except InboundFinanceError as exc:
+            record_finance_failure(exc)
+            raise
         except requests.HTTPError as exc:
             reason = provider_failure(exc)
             if reason:
