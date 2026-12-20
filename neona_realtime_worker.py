@@ -130,7 +130,7 @@ class RealtimePilots:
             message = event.message
             # Trigger only for content Neona can actually understand.
             kind = core._telegram_message_kind(message)
-            if not str(getattr(message, "message", "") or "").strip() and kind not in ("voice", "audio", "video"):
+            if not str(getattr(message, "message", "") or "").strip() and kind not in ("voice", "audio", "video", "photo"):
                 return
             sender_id = int(event.sender_id or 0)
             if not sender_id:
@@ -360,6 +360,9 @@ class RealtimePilots:
 
 
 def launch_from_environment(poll_seconds: int) -> RealtimePilots | None:
+    audio = os.getenv("NEONA_TRANSCRIPTION_OPENAI_API_KEY", "").strip()
+    vision = os.getenv("NEONA_OPENAI_API_KEY", "").strip()
+    print(f"[NeonaMedia] version=2 separate_routes={bool(audio and vision and audio != vision)}", flush=True)
     ids = _owner_ids(os.getenv("NEONA_REALTIME_OWNER_IDS", ""))
     all_owners = os.getenv("NEONA_REALTIME_ALL", "").strip().lower() == "true"
     if not ids and not all_owners:

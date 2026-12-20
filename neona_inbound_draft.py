@@ -11,6 +11,7 @@ import neona_telegram_dialogs as core
 import neona_conversation as dialogue
 import neona_representative as rep
 from neona_scan_health import provider_failure
+from neona_media import MediaError
 
 
 def dedicated_config(config, *, draft_only=True):
@@ -45,6 +46,18 @@ def _save_attempt(config, state, context, **progress):
     if len(rows) != 1:
         raise core.DialogError("Состояние диалога изменилось. Повтор не запущен.")
     return rows[0]
+
+
+def _remember_media(context, mid, text):
+    if text.startswith(("[Видео.", "[Фото.")):
+        return core._video_cache_put(context, mid, status="ok", text=text[:3200])
+    if text.startswith("[Голосовое/аудио сообщение."):
+        return core._voice_cache_put(context, mid, status="ok", text=text[:3200])
+    return context
+
+
+def _spoken_stop(text):
+    return text.startswith("[Голосовое/аудио сообщение.") and stop_requested(text.partition("\n")[2])
 
 
 async def prepare_existing_dialog_draft(
@@ -86,16 +99,16 @@ async def prepare_existing_dialog_draft(
     if not text:
         raise core.DialogError("Содержание входящего сообщения не получено.")
 
-    if source == "telegram" and text.startswith("[Видео."):
-        context = core._video_cache_put(context, message_id, status="ok", text=text[:3200])
+    if source == "telegram" and text.startswith(("[Видео.", "[Фото.", "[Голосовое/аудио сообщение.")):
+        context = _remember_media(context, message_id, text)
         claimed = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
         state = claimed
 
-    if source == "telegram" and not text.startswith("[Видео.") and stop_requested(text):
+    if source == "telegram" and not text.startswith(("[Видео.", "[Фото.")) and (stop_requested(text) or _spoken_stop(text)):
         save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
         return {"status": "no_reply", "text": ""}
 
-    if source == "telegram" and _declines_meeting(text):
+    if source == "telegram" and not text.startswith(("[Фото.", "[Видео.")) and _declines_meeting(text):
         draft = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
     else:
         policy.apply_policy()
@@ -544,17 +557,17 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
             await _attention(config, claimed, client, entity, message_id, "unreadable",
                              "Не удалось прочитать сообщение. Нужен ваш ответ.")
             return False
-        if text.startswith("[Видео."):
-            context = core._video_cache_put(context, message_id, status="ok", text=text[:3200])
+        if text.startswith(("[Видео.", "[Фото.", "[Голосовое/аудио сообщение.")):
+            context = _remember_media(context, message_id, text)
             claimed = _save_attempt(config, claimed, {**context, "inbound_draft_attempts": attempts})
-        elif stop_requested(text):
+        if not text.startswith(("[Видео.", "[Фото.")) and (stop_requested(text) or _spoken_stop(text)):
             save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
             return False
         if reviewed:
             reply, stage, greeted = reviewed, "idle", True
             updated = {**context, "neona_v3_last_intent": "answer", "neona_v3_last_action": "continue",
                        "neona_v3_last_reason": "Ответ согласован владельцем"}
-        elif _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
+        elif not text.startswith(("[Фото.", "[Видео.")) and _declines_meeting(text) and not (rep.request_signal(text, context) and not rep.explicit_decline(text)):
             reply = "" if context.get("telegram_meeting_declined") else "Понимаю. Спасибо за ответ."
             stage, greeted = "idle", bool(state.get("greeted"))
             updated = {**context, "telegram_meeting_declined": True}
@@ -572,6 +585,10 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
                 stage = "idle"
             elif not reply and stage == "invited_to_meeting":
                 stage, greeted, updated = state.get("stage", "idle"), bool(state.get("greeted")), context
+    except MediaError as exc:
+        await _attention(config, claimed, client, entity, message_id, "media_unreadable",
+                         f"{exc} Нужна ваша проверка.")
+        return False
     except BudgetLimitReached:
         await _budget_stop(config, claimed, context, attempts, message_id, client, owner_id, entity,
                            message=message, prior=prior, can_retry=not finance.provider_started and not reviewed)
@@ -693,7 +710,7 @@ if __name__ == "__main__":
     parser.add_argument("--owner-name")
     parser.add_argument("--contact-id", type=int, required=True)
     parser.add_argument("--message-id", type=int)
-    parser.add_argument("--kind", choices=("text", "voice", "video"))
+    parser.add_argument("--kind", choices=("text", "voice", "video", "photo"))
     parser.add_argument("--resume-owner-control", action="store_true")
     args = parser.parse_args()
     if not args.resume_owner_control and not (args.owner_name and args.message_id and args.kind):

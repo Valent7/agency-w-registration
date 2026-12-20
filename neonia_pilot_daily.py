@@ -140,7 +140,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         feed = asyncio.run(asyncio.wait_for(fetch_telegram_story_feed(
             owner_id, limit=500, excluded_story_keys=set(excluded),
             excluded_author_ids=excluded_telegram_contacts(owner_id, telegram._sb_get),
-            public_captions_only=True, max_pages=3, start_state=cursor,
+            public_captions_only=True, include_public_media=(int(owner_id) == PILOT_OWNER), max_pages=3, start_state=cursor,
         ), timeout=45))
     except FloodWaitError as exc:
         _save_telegram_wait(owner_id, exc.seconds)
@@ -153,7 +153,7 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
         reason = None
         if not item["story_url"] or not item["expire_date"]:
             reason = "missing_public_link_or_expiry"
-        elif not re.search(r"[^\W\d_]", caption):
+        elif not item.get("media_only") and not re.search(r"[^\W\d_]", caption):
             reason = "no_meaningful_caption"
         elif is_ad_only_caption(caption):
             reason = "advertisement_only"

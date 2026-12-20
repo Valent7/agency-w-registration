@@ -201,16 +201,28 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
         audio_path = tmpdir / "story_audio.mp3"
         video_path.write_bytes(raw_video)
 
-        # Sample beginning, middle-ish and later moments. Failed timestamps are
-        # harmless on very short clips; at least the first valid frame remains.
-        timestamps = (0.2, 2.5, 5.0, 8.0) if max_audio_seconds is None else (0.2, 3.0, 12.0, 24.0)
+        # Read only container metadata, then sample the whole duration.
+        timestamps = (0, 2.5, 8.0, 24.0)
+        try:
+            probe = subprocess.run(
+                [ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", "file",
+                 "-format_whitelist", "mov,matroska,webm", "-i", str(video_path)],
+                capture_output=True, timeout=4, check=False)
+            match = re.search(rb"Duration: (\d+):(\d+):([\d.]+)", probe.stderr)
+            if match:
+                h, m, s = map(float, match.groups())
+                duration = min(120, h * 3600 + m * 60 + s)
+                if duration > 0:
+                    timestamps = tuple(duration * f for f in (0, .32, .64, .93))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
         for index, seconds in enumerate(timestamps, start=1):
             frame_path = tmpdir / f"frame_{index}.jpg"
             try:
                 subprocess.run(
                     [
                         ffmpeg, "-y", "-loglevel", "error",
-                        "-ss", str(seconds), "-i", str(video_path),
+                        "-ss", str(seconds), "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-i", str(video_path),
                         "-frames:v", "1", "-vf", "scale='min(768,iw)':-2",
                         "-q:v", "4", str(frame_path),
                     ],
@@ -232,7 +244,7 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
             subprocess.run(
                 [
                     ffmpeg, "-y", "-loglevel", "error",
-                    "-i", str(video_path), "-vn",
+                    "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-i", str(video_path), "-vn",
                     *(["-t", str(max_audio_seconds)] if max_audio_seconds is not None else []),
                     "-ac", "1", "-ar", "16000", "-b:a", "48k",
                     str(audio_path),
@@ -242,7 +254,8 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
                 stderr=subprocess.DEVNULL,
                 timeout=40,
             )
-            transcript = (transcribe or _transcribe_story_audio)(audio_path)
+            if audio_path.exists() and audio_path.stat().st_size:
+                transcript = (transcribe or _transcribe_story_audio)(audio_path)
         except Exception:
             transcript = ""
 
@@ -250,7 +263,7 @@ def _extract_story_video_context(raw_video: bytes, *, transcribe=None, max_audio
     unique: list[dict[str, str]] = []
     seen: set[str] = set()
     for frame in frames:
-        marker = str(frame.get("preview_b64") or "")[:160]
+        marker = str(frame.get("preview_b64") or "")
         if not marker or marker in seen:
             continue
         seen.add(marker)
@@ -479,6 +492,28 @@ def _story_rotation_exclusions(owner_id: int) -> tuple[set[str], set[int]]:
     return story_keys, cooldown_authors
 
 
+def _public_story_choice(stories, uid, excluded, include_media):
+    """Prefer a usable public caption, then a public photo or short video."""
+    from neona_story_quality import is_ad_only_caption
+    fallback = None
+    for story in stories:
+        if (not getattr(story, "public", False) or not _story_expire_date(story)
+                or not _story_date(story) or _story_key(uid, int(story.id)) in excluded):
+            continue
+        caption = str(getattr(story, "caption", "") or "").strip()
+        if is_ad_only_caption(caption):
+            continue
+        if re.search(r"[^\W\d_]", re.sub(r"https?://\S+|[@#]\w+", "", caption)):
+            return story, False
+        media = getattr(story, "media", None)
+        doc = getattr(media, "document", None)
+        if include_media and fallback is None and (getattr(media, "photo", None) or (
+                str(getattr(doc, "mime_type", "")).startswith("video/")
+                and 0 < int(getattr(doc, "size", 0) or 0) <= 8 * 1024 * 1024)):
+            fallback = story
+    return fallback, fallback is not None
+
+
 async def fetch_telegram_story_feed(
     owner_id: int,
     *,
@@ -486,6 +521,7 @@ async def fetch_telegram_story_feed(
     excluded_story_keys: set[str] | None = None,
     excluded_author_ids: set[int] | None = None,
     public_captions_only: bool = False,
+    include_public_media: bool = False,
     max_pages: int = 100,
     start_state: str | None = None,
     dedicated_session: str | None = None,
@@ -608,18 +644,15 @@ async def fetch_telegram_story_feed(
                 reverse=True,
             )
 
-            if public_captions_only:
-                from neona_story_quality import is_ad_only_caption
-                active_stories = [
-                    story for story in active_stories
-                    if getattr(story, "public", False) and str(getattr(story, "caption", "") or "").strip()
-                    and not is_ad_only_caption(str(story.caption))
-                    and _story_expire_date(story) and _story_date(story)
-                    and _story_key(uid, int(story.id)) not in excluded_story_keys
-                ]
             if not active_stories:
                 continue
-            story = active_stories[0]
+            media_only = False
+            if public_captions_only:
+                story, media_only = _public_story_choice(active_stories, uid, excluded_story_keys, include_public_media)
+                if story is None:
+                    continue
+            else:
+                story = active_stories[0]
             sid = int(getattr(story, "id"))
             key = _story_key(uid, sid)
 
@@ -632,7 +665,7 @@ async def fetch_telegram_story_feed(
             ).strip()
             observed_date = _story_date(story)
             if public_captions_only:
-                if not getattr(story, "public", False) or not caption or not observed_date:
+                if not getattr(story, "public", False) or (not caption and not media_only) or not observed_date:
                     continue
                 preview_b64, preview_mime, media_kind, video_frames, audio_transcript = "", "", "", [], ""
             else:
@@ -658,7 +691,7 @@ async def fetch_telegram_story_feed(
                     "username": username,
                     "story_id": sid,
                     "story_url": story_url,
-                    "caption": caption[:1500],
+                    "caption": caption[:1500], "media_only": media_only,
                     "media_kind": media_kind,
                     "preview_b64": preview_b64,
                     "preview_mime": preview_mime,

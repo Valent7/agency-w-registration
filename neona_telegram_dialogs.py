@@ -4110,6 +4110,9 @@ def _telegram_message_kind(message) -> str:
     if document is not None and mime_type.startswith("video/"):
         return "video"
 
+    from neona_media import is_image
+    if is_image(message):
+        return "photo"
     return "text"
 
 
@@ -4444,7 +4447,12 @@ async def _incoming_message_text(config: Config, message) -> str:
     if kind == "text":
         return plain_text
 
-    if (config.draft_only or config.inbound_finance) and kind in {"voice", "audio", "video"}:
+    if config.inbound_finance and kind in {"voice", "audio", "video", "photo"}:
+        from neona_media import read
+        return await read(config, message, kind, _ffmpeg_executable(),
+                          _transcribe_audio, _extract_openai_text)
+
+    if config.draft_only and kind in {"voice", "audio", "video"}:
         media = getattr(message, "file", None)
         size = getattr(media, "size", None)
         duration = getattr(media, "duration", None)
