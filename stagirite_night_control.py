@@ -262,6 +262,30 @@ def journal_issues(owner_id, storage, now):
     return issues
 
 
+def _audit_tasks(storage, owner_id, day):
+    """Include a daily feed updated in place outside the recent task window."""
+    tasks = storage._load_tasks(owner_id)
+    if latest_batch(tasks, day):
+        return tasks
+    key = day.isoformat()
+    path = f"result->daily_candidate_feed->daily_batches->{key}"
+    rows = storage._sb_get("agency_stagirite_tasks", {
+        "owner_telegram_id": f"eq.{int(owner_id)}",
+        "task_kind": "eq.daily_candidates",
+        path: "not.is.null",
+        "select": f"id,status,task_kind,batch:{path}",
+        "order": "updated_at.desc,id.desc",
+        "limit": 1,
+    })
+    if not rows or not isinstance(rows[0].get("batch"), dict) or not rows[0]["batch"]:
+        return tasks
+    row = rows[0]
+    feed = {"daily_candidate_feed": {"daily_batches": {key: row["batch"]}}}
+    return [t for t in tasks if t.get("id") != row["id"]] + [
+        {"id": row["id"], "status": row["status"], "task_kind": row["task_kind"], "result": feed}
+    ]
+
+
 def report_owner(owner_id, storage, now, agent_checks) -> dict:
     """One per-owner report per night, revised at fixed night checkpoints."""
     slot, night_date = schedule_slot(now)
@@ -272,7 +296,7 @@ def report_owner(owner_id, storage, now, agent_checks) -> dict:
         return {"status":"already_checked", "slot":slot}
     state, _=storage._workspace_state(owner_id)
     day=night_date-timedelta(days=1)
-    tasks=storage._load_tasks(owner_id)
+    tasks=_audit_tasks(storage, owner_id, day)
     report=evaluate_owner(state,tasks,day)
     editorial_issues = journal_issues(owner_id, storage, now)
     if editorial_issues:
