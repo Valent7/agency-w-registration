@@ -17,8 +17,18 @@ _lock = threading.Lock()
 _cached = ("", 0.0)
 
 
+_active = False
+
+
+def activate() -> None:
+    global _active, _cached
+    _cached = ("", 0.0)
+    _active = True
+    WAKE.set()
+
+
 def configured(owner: int) -> bool:
-    return str(owner) == os.getenv("NEONA_GCAL_OWNER_ID", "").strip() and int(owner) > 0
+    return _active and str(owner) == os.getenv("NEONA_GCAL_OWNER_ID", "").strip() and int(owner) > 0
 
 
 def access_token() -> str:
@@ -28,10 +38,14 @@ def access_token() -> str:
     with _lock:
         if _cached[1] > time.monotonic():
             return _cached[0]
+        from neona_google_auth import load_refresh
+        refresh = load_refresh()
+        if not refresh:
+            raise RuntimeError("calendar not linked")
         result = requests.post("https://oauth2.googleapis.com/token", data={
             "client_id": os.environ["NEONA_GCAL_CLIENT_ID"],
             "client_secret": os.environ["NEONA_GCAL_CLIENT_SECRET"],
-            "refresh_token": os.environ["NEONA_GCAL_REFRESH_TOKEN"],
+            "refresh_token": refresh,
             "grant_type": "refresh_token",
         }, timeout=5)
         result.raise_for_status()
@@ -58,7 +72,7 @@ def available(owner: int, start: datetime, end: datetime) -> str:
     if not configured(owner):
         return "free"
     try:
-        calendar = os.environ["NEONA_GCAL_CALENDAR_ID"]
+        calendar = "primary"
         status, data = api("POST", "/freeBusy", {
             "timeMin": start.isoformat(), "timeMax": end.isoformat(),
             "items": [{"id": calendar}]})
@@ -83,7 +97,7 @@ def reconcile(meeting: dict) -> None:
     """Retry with a stable event ID. Never edit an unrelated event or send invitations."""
     if not configured(meeting["owner_telegram_id"]) or not meeting["source"].startswith("Неона — сайт "):
         return
-    calendar = quote(os.environ["NEONA_GCAL_CALENDAR_ID"], safe="")
+    calendar = quote("primary", safe="")
     collection = "/calendars/" + calendar + "/events"
     uid = event_id(meeting)
     path = collection + "/" + uid
@@ -122,8 +136,14 @@ def reconcile(meeting: dict) -> None:
 
 def sweep() -> bool:
     from public_neona_booking import _rows
+    global _active
+    if not _active:
+        from neona_google_auth import load_refresh
+        if not load_refresh():
+            return True
+        _active = True
     owner = int(os.environ["NEONA_GCAL_OWNER_ID"])
-    threshold = datetime.fromisoformat(os.environ["NEONA_GCAL_FROM"])
+    threshold = datetime.fromisoformat(os.getenv("NEONA_GCAL_FROM","2026-12-21T00:00:00+01:00"))
     if threshold.tzinfo is None or owner <= 0:
         raise ValueError("invalid scope")
     offset, ok = 0, True
