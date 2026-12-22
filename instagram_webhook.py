@@ -3539,11 +3539,18 @@ async def _app_lifespan(app):
     _audit_vk_partner_links_on_startup()
     _restore_instagram_subscriptions_on_startup()
     _catch_up_recent_instagram_comment_replies()
+    from neona_google_calendar import worker
+    calendar_task = None
+    if os.getenv("NEONA_GCAL_OWNER_ID", "").strip():
+        calendar_task = asyncio.create_task(worker(), name="neona-calendar")
     fallback = asyncio.create_task(_vk_catchup_loop(), name="vk-catchup")
     try:
         yield
     finally:
         fallback.cancel()
+        if calendar_task is not None:
+            calendar_task.cancel()
+            await asyncio.gather(calendar_task, return_exceptions=True)
         try:
             await fallback
         except asyncio.CancelledError:
