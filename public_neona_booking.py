@@ -269,7 +269,14 @@ def _candidate(form):
 def _check_slot(owner_id, start):
     from theo_consultant import _slot_availability
     start_at = datetime.fromisoformat(start).astimezone(timezone.utc)
-    return _slot_availability(owner_id, start_at, start_at + timedelta(minutes=30))
+    from theo_consultant import BUFFER_MINUTES
+    from neona_google_calendar import available
+    end_at = start_at + timedelta(minutes=30)
+    local = _slot_availability(owner_id, start_at, end_at)
+    if local != "free":
+        return local
+    margin = timedelta(minutes=BUFFER_MINUTES)
+    return available(owner_id, start_at - margin, end_at + margin)
 
 
 async def appointment(request):
@@ -347,6 +354,8 @@ async def appointment(request):
             if found:
                 return verify_record(found)
             status = _check_slot(session["owner_id"], form["start"])
+            if status == "unavailable":
+                raise RuntimeError("calendar unavailable")
             if status != "free":
                 raise ValueError("slot no longer available")
             zoom_link, _ = _load_zoom_link(session["owner_id"]) if form["format"] == "Zoom" else ("","")
@@ -384,6 +393,9 @@ async def appointment(request):
             return reply({"error":"Время стало недоступно. Пожалуйста, выберите другое."},409,origin)
         except Exception:
             return reply({"error":"Календарь не подтвердил запись. Обратитесь к Агентству напрямую."},503,origin)
+        from neona_google_calendar import WAKE, configured
+        if configured(session["owner_id"]):
+            WAKE.set()
         _booking_rate(_client_ip(request),consume=True)
         name,_ = owner_presentation(session["owner_name"])
         verified_start = datetime.fromisoformat(record["start_at"])
