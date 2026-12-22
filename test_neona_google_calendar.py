@@ -9,6 +9,7 @@ class CalendarTest(unittest.TestCase):
     def setUp(self):
         env = patch.dict(os.environ, NEONA_GCAL_OWNER_ID="42", NEONA_GCAL_CALENDAR_ID="primary")
         env.start()
+        g.activate()
         self.addCleanup(env.stop)
         self.row = dict(owner_telegram_id=42, source="Неона — сайт test", status="Подтверждена",
             id="4c5",start_at="2027-01-03T11:00:00+00:00",end_at="2027-01-03T11:30:00+00:00",
