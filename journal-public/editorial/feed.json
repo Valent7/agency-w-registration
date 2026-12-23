@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "pochemu-na-elke-rastut-yabloki",
+      "title": "Почему на ёлке растут яблоки?",
+      "date": "2026-12-23",
+      "category": "Рождественские истории",
+      "summary": "— Мам, а это яблоко можно съесть? — Сначала повесь. Съешь после Рождества. — А если я его повешу уже надкусанным?",
+      "url": "editorial/pochemu-na-elke-rastut-yabloki.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "babushka-a-tvoe-seychas-eshche-dolgo",
       "title": "Бабушка, а твоё «сейчас» ещё долго?",
       "date": "2026-12-21",
