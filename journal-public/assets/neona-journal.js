@@ -115,13 +115,26 @@
     ui.log.appendChild(p);
     ui.log.scrollTop = role==='user' ? ui.log.scrollHeight : Math.max(0,p.offsetTop-14);
   }
-  function openChat() {
+  // A chat click must always restore the conversation, even after closing the calendar.
+  var chatRevision = 0;
+  /** @param {boolean} meeting Open the host's calendar directly only on explicit request. */
+  function openPanel(meeting) {
+    chatRevision++;
+    if (!meeting) {
+      ui.booking.hidden = true;
+      ui.log.hidden = false;
+      ui.foot.hidden = false;
+    }
     ui.panel.hidden = false;
     ui.open.setAttribute('aria-expanded', 'true');
-    if(!ui.booking.hidden)ui.bookTitle.focus();else ui.close.focus({preventScroll:true});
+    if (meeting && ui.booking.hidden) showBooking('');
+    if (!ui.booking.hidden) ui.bookTitle.focus();
+    else ui.close.focus({preventScroll:true});
     ensureIdentity().catch(function(e){ui.err.textContent=e.message||'Связь временно недоступна.';});
   }
+  function openChat() { openPanel(false); }
   function closeChat() {
+    chatRevision++;
     if (typeof cancelActiveVoice === 'function') cancelActiveVoice();
     ui.panel.hidden = true;
     ui.open.setAttribute('aria-expanded', 'false');
@@ -239,7 +252,7 @@
     if(card.email)contact('Написать письмо','mailto:'+card.email);
     if(links.childElementCount)info.append(links);
     const meet=node('button','wj-meet','Познакомиться лично →');meet.type='button';
-    meet.addEventListener('click',()=>{openChat();if(ui.booking.hidden)showBooking('')});
+    meet.addEventListener('click',()=>openPanel(true));
     info.append(meet);host.append(info);
     const calc=main.querySelector('section.calculator'),end=main.querySelector('#reader-connection');
     if(calc)calc.after(host);else if(end)end.before(host);else main.append(host);
@@ -634,6 +647,7 @@
     busy=true;ui.send.disabled=true;ui.send.textContent='Отвечаю...';
     if(window.matchMedia?.('(pointer:coarse)').matches)ui.input.blur();
     addMessage('user',msg);ui.input.value='';
+    var requestRevision=chatRevision;
     var context=history.slice(-8);
     if(bookingIntent(msg,ui.log.children[ui.log.children.length-2]?.textContent||'')){
       busy=false;ui.send.disabled=false;ui.send.textContent='Отправить';
@@ -654,7 +668,8 @@
       if(!response.ok||!data.reply)throw Error(data.error||'Не удалось получить ответ.');
       if(data.session) session=data.session;
       // The calendar identity remains the one returned by the verification request.
-      if(data.reply.includes('Нажмите «Записаться на встречу»')){showBooking(msg);return;}
+      // A delayed reply may update history, but must not switch a reopened chat to booking.
+      if(requestRevision===chatRevision && !ui.panel.hidden && data.reply.includes('Нажмите «Записаться на встречу»')){showBooking(msg);return;}
       if(/офф?лайн|очно или|передам|придут все детали|встреч[ау].{0,30}(?:подтверждена|назначена|записана|передан)|записал[аи]? вас|записаться на встречу»/i.test(data.reply))
         data.reply='Встречи проходят онлайн в Zoom, Telegram или WhatsApp. Чтобы выбрать удобное время и проверить календарь, нажмите «Онлайн-встреча».';
       addMessage('assistant',data.reply);
