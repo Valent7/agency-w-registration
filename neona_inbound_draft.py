@@ -494,6 +494,42 @@ async def _budget_stop(config, claimed, context, attempts, message_id, client, o
         await rep.saved_notice(client, owner_id, entity, message_id, updated)
 
 
+def _separate_expired_proposal(state):
+    """Keep a proposal that expired before a confirmed Telegram touch out of booking."""
+    context = state.get("context") or {}
+    if (state.get("stage") != "awaiting_confirmation" or context.get("meeting_id")
+            or not followup_allowed(state, state["contact_telegram_id"])
+            or context.get("candidate_dialog_closed") or context.get("telegram_meeting_declined")):
+        return state
+    try:
+        touch = datetime.fromisoformat(context["confirmed_outbound_at"])
+        proposed = datetime.fromisoformat(context["proposed_start_at"])
+        if (touch.tzinfo is None or proposed.tzinfo is None
+                or proposed >= touch or touch > datetime.now(core.UTC)):
+            return state
+        selected = context.get("owner_manual_schedule_selected_at")
+        if selected and datetime.fromisoformat(selected) >= touch:
+            return state
+    except (KeyError, TypeError, ValueError):
+        return state
+
+    # Archive only tentative scheduling fields. Keep all boundaries, refusals,
+    # message cursors, previous delivery receipts and attempt records intact.
+    clean = dict(context)
+    fields = (
+        "proposed_start_at", "requested_date", "requested_meeting_date", "requested_time",
+        "offered_slots", "meeting_format", "meeting_reason", "meeting_confirmation_pending",
+        "owner_selected_date", "owner_selected_time", "owner_manual_schedule_selected_at",
+        "owner_manual_schedule_pending_confirmation",
+    )
+    archive = dict(clean.get("expired_telegram_proposals") or {})
+    archive[str(context["confirmed_outbound_id"])] = {
+        key: clean.pop(key) for key in fields if key in clean
+    }
+    clean["expired_telegram_proposals"] = archive
+    return {**state, "stage": "idle", "context": clean}
+
+
 async def process_telegram_turn(config, client, entity, state, message, owner_name):
     """Called from the existing worker with the same dialog row used by acceptance."""
     from secrets import randbits
@@ -563,7 +599,16 @@ async def process_telegram_turn(config, client, entity, state, message, owner_na
         if not text.startswith(("[Видео.", "[Фото.")) and (stop_requested(text) or _spoken_stop(text)):
             save_stop(config, claimed, {**context, "inbound_draft_attempts": attempts}, message_id)
             return False
-        if reviewed:
+        current_turn = {**state, "context": context}
+        normalized = _separate_expired_proposal(current_turn)
+        expired = normalized is not current_turn
+        if expired:
+            state = normalized
+            context = normalized["context"]
+        if expired and not any(char.isalnum() or char in "?？" for char in text):
+            # A bare reaction is not an answer to a past scheduling question.
+            reply, stage, greeted, updated = "", "idle", bool(state.get("greeted")), context
+        elif reviewed:
             reply, stage, greeted = reviewed, "idle", True
             updated = {**context, "neona_v3_last_intent": "answer", "neona_v3_last_action": "continue",
                        "neona_v3_last_reason": "Ответ согласован владельцем"}
