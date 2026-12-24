@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "marsiane-otmenili-rozhdestvo",
+      "title": "Марсиане отменили Рождество",
+      "date": "2026-12-24",
+      "category": "Рождественские истории",
+      "summary": "— Командир, у землян на ёлках растут яблоки. А у одной девочки — булочки!",
+      "url": "editorial/marsiane-otmenili-rozhdestvo.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "pochemu-na-elke-rastut-yabloki",
       "title": "Почему на ёлке растут яблоки?",
       "date": "2026-12-23",
