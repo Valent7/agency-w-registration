@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "rozhdestvo-kotoroe-obedinyaet-mir",
+      "title": "Рождество, которое объединяет мир",
+      "date": "2026-12-25",
+      "category": "Рождественские истории",
+      "summary": "— Бабушка, а почему у нас на одну тарелку больше? — Потому что Рождество не умеет считать гостей заранее.",
+      "url": "editorial/rozhdestvo-kotoroe-obedinyaet-mir.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "marsiane-otmenili-rozhdestvo",
       "title": "Марсиане отменили Рождество",
       "date": "2026-12-24",
