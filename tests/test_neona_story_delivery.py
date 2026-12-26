@@ -19,7 +19,8 @@ class StoryDeliveryTest(unittest.TestCase):
                       "expire_date": (self.now + timedelta(hours=1)).isoformat()}
 
     def test_confirmed_edited_text_and_idempotent_send(self):
-        with patch.object(delivery, "_find_telegram_wait"), \
+        with patch.object(delivery.storage, "_workspace_state", return_value=({"story_rotation_history": []}, "saved")), \
+             patch.object(delivery, "_find_telegram_wait"), \
              patch.object(delivery.storage, "_sb_post", side_effect=[[{}], []]), \
              patch.object(delivery.storage, "_encrypt_json", return_value="sealed") as seal, \
              patch.object(delivery.storage, "_sb_patch", return_value=[{}]), \
@@ -73,7 +74,7 @@ class StoryDeliveryTest(unittest.TestCase):
                 asyncio.run(ui._confirmed_story_reply_cursor(1, 456, 87, "Совпадает", self.now, "story_author"))
 
     def test_unapproved_or_unfunded_preparation_makes_no_paid_calls(self):
-        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({}, None)),
+        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({"story_rotation_history": []}, "saved")),
                      patch.object(drafts.storage, "_sb_get", return_value=[]),
                      patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[])):
             stub.start()
@@ -196,7 +197,7 @@ class StoryDeliveryTest(unittest.TestCase):
             self.assertEqual([x["story_id"] for x in drafts.working_story_replies(owner, [sent, new])], [88])
 
     def test_paid_draft_requires_reservation_and_reads_only_selected_story_once(self):
-        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({}, None)),
+        for stub in (patch.object(drafts.storage, "_workspace_state", return_value=({"story_rotation_history": []}, "saved")),
                      patch.object(drafts.storage, "_sb_get", return_value=[]),
                      patch("stagirite_center.get_all_shown_candidate_ids_for_stagirite", return_value=[])):
             stub.start()

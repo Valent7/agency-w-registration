@@ -141,7 +141,7 @@ class PartnerDelivery(unittest.TestCase):
     def test_five_independent_card_submits(self):
         ui = self.ui
         ui._render_recent_story_reply_history = MagicMock()
-        ui.st.columns.side_effect = lambda shape: [MagicMock() for _ in range(
+        ui.st.columns.side_effect = lambda shape: [MagicMock(**{"button.return_value": False}) for _ in range(
             shape if isinstance(shape, int) else len(shape))]
         ui.st.button.return_value = False
         ui.st.text_area.side_effect = lambda *a, key, **kw: ui.st.session_state[key] + "!"

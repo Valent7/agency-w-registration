@@ -9144,23 +9144,6 @@ if telegram_login_valid or remembered_data:
                         "🎯 Стагирит: " + daily_message
                     )
 
-            from neonia_daily_source import queue_summary
-
-            queue = queue_summary(
-                st.session_state.get(f"neonia_source_progress_{telegram_id}", {}),
-                st.session_state.get(f"neonia_daily_source_mode_{telegram_id}", "contacts"),
-                st.session_state.get(f"neonia_selected_source_chat_{telegram_id}"),
-                daily_stagirite_candidates,
-                st.session_state.get(f"neonia_telegram_contacts_{telegram_id}", []),
-                st.session_state.get(f"neonia_processed_candidates_{telegram_id}", []),
-            )
-            with st.container(border=True):
-                st.markdown("### 📊 Очередь Неонии")
-                st.caption(f"Текущий источник: {queue['source']}")
-                columns = st.columns(4)
-                for column, (label, value) in zip(columns, queue["metrics"]):
-                    column.metric(label, value)
-
             candidates_key = (
                 f"neonia_candidates_{telegram_id}"
             )

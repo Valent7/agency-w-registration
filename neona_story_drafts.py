@@ -13,6 +13,7 @@ from telethon.tl.functions.stories import GetStoriesByIDRequest
 from telethon.tl.types import InputPeerUser, StoryItem
 
 import telegram_scout_worker as storage
+from story_dismissals import dismissed_authors, stored_dismissals
 from neona_story_quality import is_ad_only_caption
 from neona_story_finance import account_story, reserve_story as _reserve
 from neonia_pilot_daily import TASK_TABLE, _find_telegram_wait, _save_telegram_wait, load_story_reply_topics
@@ -172,7 +173,8 @@ def _eligible_story_authors(owner_id, items, *, rejections=None):
     state, _ = storage._workspace_state(owner_id)
     blocked = storage._blocked_ids(state) | {int(owner_id)}
     history = state.get("story_rotation_history") or []
-    excluded_pairs = dismissed_story_ids(history)
+    dismissed = dismissed_authors(history)
+    excluded_pairs = set()
     recent = set()
     cutoff = datetime.now(timezone.utc) - timedelta(days=AUTHOR_COOLDOWN_DAYS)
 
@@ -220,7 +222,7 @@ def _eligible_story_authors(owner_id, items, *, rejections=None):
         reason = None
         if uid in blocked or contact_excluded({}, uid):
             reason = "blocked_author"
-        elif (uid,int(item["story_id"])) in excluded_pairs:
+        elif uid in dismissed or (uid, int(item["story_id"])) in excluded_pairs:
             reason = "dismissed_or_answered"
         elif uid in recent:
             reason = "recent_story_reply"
@@ -293,7 +295,7 @@ def working_story_replies(owner_id, items):
     for item in sorted(available, key=lambda row: -row.get("audience_rank", 0)):
         draft = prepared_reply_for(owner_id, item, prepared)
         if str(draft.get("reply") or "").strip():
-            ready.setdefault(item["telegram_id"], {**item, "draft": draft})
+            ready.setdefault(int(item["telegram_id"]), {**item, "draft": draft})
     return list(ready.values())[:5]
 
 
@@ -408,18 +410,21 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
     receipts = stored_replies(owner_id, items)
     selected = [item for item in items if not reply_state(owner_id, item, receipts)]
     prepared = load_prepared_replies(owner_id, selected)
-    ready_authors = {item["telegram_id"] for item in selected
+    ready_authors = {int(item["telegram_id"]) for item in selected
                      if str(prepared_reply_for(owner_id, item, prepared).get("reply") or "").strip()}
     count = 0
     for item in selected:
         operation = _draft_id(owner_id, item)
         if len(ready_authors) >= 5:
             break
-        if (operation in prepared or item["telegram_id"] in ready_authors
+        if (operation in prepared or int(item["telegram_id"]) in ready_authors
                 or not item.get("username") or not item.get("expire_date")
                 or is_ad_only_caption(item.get("caption"))):
             continue
         if datetime.fromisoformat(item["expire_date"]) <= datetime.now(timezone.utc):
+            continue
+        # A second tab may have dismissed the author while earlier drafts ran.
+        if int(item["telegram_id"]) in stored_dismissals(owner_id):
             continue
         decision = _reserve(owner_id, operation)
         if decision == "already_reserved":
@@ -463,7 +468,7 @@ def prepare_selected_replies(owner_id, *, report_block=False, items=None):
                 raise StoryPreparationUnavailable("Хранилище не подтвердило запись комментария Неоны.")
             if draft["reply"]:
                 count += 1
-                ready_authors.add(item["telegram_id"])
+                ready_authors.add(int(item["telegram_id"]))
     return count
 
 

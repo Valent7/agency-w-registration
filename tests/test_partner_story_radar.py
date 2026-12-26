@@ -48,6 +48,7 @@ class PartnerRadarTests(unittest.TestCase):
             spec.loader.exec_module(module)
         ui = self.ui = sys.modules["telegram_stories_ui"]
         ui.st.session_state = {}
+        ui.stored_dismissals = MagicMock(return_value=set())
         ui._secret = MagicMock(return_value="")
         ui.read_owner_policy.return_value = None
         ui._persisted_story_cooldown_authors = MagicMock(return_value=set())

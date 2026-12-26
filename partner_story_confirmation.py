@@ -1,6 +1,8 @@
 """Read-only Telegram verification for an owner-confirmed manual Story reply."""
 from datetime import datetime, timedelta, timezone
 
+from story_dismissals import dismissed_authors
+
 UTC = timezone.utc
 
 
@@ -38,11 +40,7 @@ def check_workspace(owner, contact, story):
     workspace, version = storage._workspace_state(owner)
     if not workspace or not version:
         raise ConfirmationProblem("Не удалось проверить ограничения кабинета.")
-    if contact in storage._blocked_ids(workspace) or any(
-        item.get("action") == "dismissed" and int(item.get("telegram_id") or 0) == contact
-        and int(item.get("story_id") or 0) == story
-        for item in workspace.get("story_rotation_history", []) if isinstance(item, dict)
-    ):
+    if contact in storage._blocked_ids(workspace) or contact in dismissed_authors(workspace.get("story_rotation_history")):
         raise ConfirmationProblem("Контакт или Story исключены. Настройки не изменены.")
     return workspace
 
@@ -100,6 +98,7 @@ async def verify(client, owner, contact, story, text, since, username=""):
 
 def recent_choices(history, sent, now):
     """Recover only a displayed Story in this owner's saved workspace."""
+    dismissed = dismissed_authors(history)
     ignored = set()
     shown = {}
     for entry in [*history, *sent]:
@@ -117,4 +116,4 @@ def recent_choices(history, sent, now):
                     shown[pair] = {**entry, "date": at.replace(microsecond=0).isoformat()}
         except (ValueError, KeyError, TypeError):
             continue
-    return [item for pair, item in reversed(shown.items()) if pair not in ignored]
+    return [item for pair, item in reversed(shown.items()) if pair not in ignored and pair[0] not in dismissed]

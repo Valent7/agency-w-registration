@@ -76,6 +76,9 @@ async def send_story_reply(owner_id, item, text, session, api):
     if not item.get("expire_date") or datetime.fromisoformat(item["expire_date"]) <= now:
         raise ValueError("Срок действия Story истёк.")
     _find_telegram_wait(owner_id, now)
+    from story_dismissals import stored_dismissals
+    if int(item["telegram_id"]) in stored_dismissals(owner_id):
+        raise ValueError("Этот автор исключён из подбора сторис.")
     return await _deliver_once(owner_id, item, text,
                                lambda rid: _send(owner_id, session, api, item, text, rid))
 

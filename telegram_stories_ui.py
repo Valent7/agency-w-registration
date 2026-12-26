@@ -30,6 +30,7 @@ from telethon.tl.functions.stories import GetAllStoriesRequest
 from neonia_delegation_policy import delegation_proof, read_owner_policy
 from neona_telegram_dialogs import initialize_dialog_after_story_reply
 from workspace_persistence import persist_workspace_if_changed
+from story_dismissals import dismissed_authors, retain_history, stored_dismissals
 from partner_story_confirmation import ConfirmationProblem, check_state, check_workspace, recent_choices, verify
 
 UTC = timezone.utc
@@ -389,7 +390,7 @@ def _append_story_rotation_event(
                 "at": datetime.now(UTC).isoformat(),
             }
         )
-        st.session_state[_story_rotation_key(owner_id)] = history[-2000:]
+        st.session_state[_story_rotation_key(owner_id)] = retain_history(history)
 
 
 def _dismiss_radar_story(owner_id: int, item: dict[str, Any]) -> None:
@@ -501,6 +502,8 @@ def _story_rotation_exclusions(owner_id: int) -> tuple[set[str], set[int]]:
             if when is None or when.astimezone(UTC) >= cooldown_since:
                 cooldown_authors.add(contact_id)
 
+    cooldown_authors.update(dismissed_authors(_story_rotation_history(owner_id)))
+    cooldown_authors.update(stored_dismissals(owner_id))
     cooldown_authors.update(_persisted_story_cooldown_authors(owner_id))
     return story_keys, cooldown_authors
 
@@ -1475,6 +1478,10 @@ def prepare_telegram_stories_radar(
             try:
                 if model is None:
                     model, _ = _partner_story_model()
+                cooldown_authors.update(stored_dismissals(owner_id))
+                batch = [item for item in batch if int(item["telegram_id"]) not in cooldown_authors]
+                if not batch:
+                    continue
                 batch_recommendations = _analyze_story_feed(batch, model=model)
             except (StoryDraftError, requests.RequestException, TimeoutError, ValueError, TypeError) as exc:
                 draft_error = _draft_failure(exc)
@@ -1520,7 +1527,7 @@ def prepare_telegram_stories_radar(
         item["story_index"] = index
 
     st.session_state[_story_rotation_key(owner_id)] = (
-        _story_rotation_history(owner_id)[-2000:]
+        retain_history(_story_rotation_history(owner_id))
     )
     persist_workspace_if_changed(owner_id, force=True)
 
@@ -1591,6 +1598,10 @@ def _offer_missing_drafts(owner_id, cards):
         "Подготовить недостающие комментарии (платно)", key=f"redraft_{owner_id}"):
         return
     try:
+        excluded = stored_dismissals(owner_id)
+        missing = [item for item in missing if int(item["telegram_id"]) not in excluded]
+        if not missing:
+            return
         drafts = _analyze_story_feed(missing)
         for draft in drafts:
             st.session_state[key(draft)] = draft["reply"]
@@ -1769,11 +1780,16 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         return
 
     stories = list(result.get("stories") or [])
-    from neona_story_drafts import dismissed_story_ids
-    dismissed = dismissed_story_ids(_story_rotation_history(owner_id))
+    dismissed = dismissed_authors(_story_rotation_history(owner_id))
+    if not pilot_owner:
+        try:
+            dismissed.update(stored_dismissals(owner_id))
+        except Exception:
+            st.warning("Не удалось проверить исключённых авторов сторис. Обновите страницу.")
+            return
     recommendations = [
         item for item in result.get("recommendations") or []
-        if (int(item["telegram_id"]), int(item["story_id"])) not in dismissed
+        if int(item["telegram_id"]) not in dismissed
     ]
     pending = []
     previous = []
@@ -1806,7 +1822,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
         def active(item):
             key = int(item["telegram_id"]), int(item["story_id"])
             expires = _parse_iso_datetime(item.get("expire_date"))
-            if key in seen or key in dismissed or expires is None or expires <= now:
+            if key in seen or key[0] in dismissed or expires is None or expires <= now:
                 return False
             seen.add(key)
             return True
@@ -1860,7 +1876,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
             heading, actions = st.columns([4, 1])
             heading.markdown(f"#### {name}")
             if contact_id > 0 and story_id > 0 and actions.button(
-                "Удалить", key=f"{reply_key}_dismiss", help="Убрать эту Story из радара.",
+                "Удалить", key=f"{reply_key}_dismiss", help="Больше не показывать сторис этого автора в вашем кабинете.",
             ):
                 try:
                     _dismiss_radar_story(owner_id, item)

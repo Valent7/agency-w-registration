@@ -1,5 +1,6 @@
 import os
 import hashlib
+from story_dismissals import retain_history
 from copy import deepcopy
 import json
 from datetime import datetime
@@ -226,11 +227,7 @@ def collect_workspace_state(telegram_id):
             if str(contact_id).lstrip("-").isdigit()
         ],
         "source_progress": source_progress,
-        "story_rotation_history": [
-            item
-            for item in story_rotation_history
-            if isinstance(item, dict)
-        ][-2000:],
+        "story_rotation_history": retain_history(story_rotation_history),
         "owner_known_contacts": [
             contact
             for contact in owner_contacts.values()
@@ -581,7 +578,7 @@ def _normalize_workspace_state(state):
         "selected_candidates": selected_candidates,
         "processed_candidates": processed_candidates,
         "source_progress": source_progress,
-        "story_rotation_history": story_rotation_history[-2000:],
+        "story_rotation_history": retain_history(story_rotation_history),
         "owner_known_contacts": owner_contacts,
         "neona_drafts": drafts,
         "sent_log": sent_log,
@@ -684,9 +681,7 @@ def _merge_search_queue(state, baseline, durable):
         for event in [*merged.get("story_rotation_history", []), *remote_dismissals]:
             key = (event.get("telegram_id"), event.get("story_id"), event.get("action"))
             events.setdefault(key, event)
-        merged["story_rotation_history"] = sorted(
-            events.values(), key=lambda event: str(event.get("at") or ""),
-        )[-2000:]
+        merged["story_rotation_history"] = retain_history(events.values())
     return merged
 
 
