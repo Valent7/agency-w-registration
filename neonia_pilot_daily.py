@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from neonia_delegation_policy import PILOT_CORE_VERSION, PILOT_OWNER, require_pilot_core
 from neonia_daily_source import PILOT_RUN_TASK
 import telegram_scout_worker as telegram
+from story_dismissals import dismissed_authors, stored_dismissals
 
 STORY_TASK = "neonia_v85_stories"
 TASK_TABLE = "agency_stagirite_tasks"
@@ -23,7 +24,8 @@ def _story_task_id(day):
 def _exclude_closed_story_authors(owner_id, result):
     from neona_inbound_draft import excluded_telegram_contacts
 
-    excluded = excluded_telegram_contacts(owner_id, telegram._sb_get)
+    excluded = set(excluded_telegram_contacts(owner_id, telegram._sb_get))
+    excluded.update(stored_dismissals(owner_id))
     return {
         **result,
         **{key: [item for item in result[key] if int(item["telegram_id"]) not in excluded]
@@ -139,7 +141,8 @@ def search_story_reply_topics(owner_id, *, cursor=None, excluded=()):
     try:
         feed = asyncio.run(asyncio.wait_for(fetch_telegram_story_feed(
             owner_id, limit=500, excluded_story_keys=set(excluded),
-            excluded_author_ids=excluded_telegram_contacts(owner_id, telegram._sb_get),
+            excluded_author_ids=(set(excluded_telegram_contacts(owner_id, telegram._sb_get))
+                                 | stored_dismissals(owner_id)),
             public_captions_only=True, include_public_media=(int(owner_id) == PILOT_OWNER), max_pages=3, start_state=cursor,
         ), timeout=45))
     except FloodWaitError as exc:
@@ -213,6 +216,7 @@ def _run_daily_stories():
     state, _ = telegram._workspace_state(PILOT_OWNER)
     if not state:
         raise RuntimeError("workspace_unreadable")
+    excluded_authors.update(dismissed_authors(state.get("story_rotation_history")))
     excluded_authors.update(
         int(event["telegram_id"]) for event in state.get("story_rotation_history", [])
         if isinstance(event, dict) and str(event.get("telegram_id", "")).isdigit()
