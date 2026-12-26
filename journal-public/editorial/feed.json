@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "ded-moroz-predyavlyaet-pasport",
+      "title": "Дед Мороз предъявляет паспорт",
+      "date": "2026-12-26",
+      "category": "Рождественские истории",
+      "summary": "— Фамилия? — Мороз. — Имя? — Дед. — Так и запишем? — А вы позовите детей, они меня узнают!",
+      "url": "editorial/ded-moroz-predyavlyaet-pasport.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "rozhdestvo-kotoroe-obedinyaet-mir",
       "title": "Рождество, которое объединяет мир",
       "date": "2026-12-25",
