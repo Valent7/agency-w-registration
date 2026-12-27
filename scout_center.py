@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -312,13 +313,24 @@ def save_report(owner_telegram_id: int, result: dict[str, Any]) -> tuple[bool, s
 
 
 def load_reports(owner_telegram_id: int, limit: int = 8) -> list[dict[str, Any]]:
-    base_url = str(st.secrets.get("SUPABASE_URL") or "").rstrip("/")
-    if not base_url:
-        return []
     try:
+        # Keep the endpoint and its key together, even with partial configuration.
+        def read_pair(settings):
+            return (str(settings.get("SUPABASE_URL") or "").strip().rstrip("/"),
+                    str(settings.get("SUPABASE_SECRET_KEY") or "").strip())
+
+        try:
+            base_url, key = read_pair(st.secrets)
+        except FileNotFoundError:
+            base_url, key = "", ""
+        if not base_url and not key:
+            base_url, key = read_pair(os.environ)
+        if not base_url or not key:
+            return []
+
         response = requests.get(
             f"{base_url}/rest/v1/{SCOUT_REPORT_TABLE}",
-            headers=_storage_headers(),
+            headers={"apikey": key, "Content-Type": "application/json", "Prefer": "return=minimal"},
             params={
                 "owner_telegram_id": f"eq.{int(owner_telegram_id)}",
                 "select": "competitor_name,website,report_markdown,sources,verdict,checked_at,created_at",
