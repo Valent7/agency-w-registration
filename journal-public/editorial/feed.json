@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "angel-hranitel-podal-zayavlenie-ob-uvolnenii",
+      "title": "Ангел-хранитель подал заявление об увольнении",
+      "date": "2026-12-27",
+      "category": "Рождественские истории",
+      "summary": "— Прошу освободить меня от обязанностей ангела-хранителя. Причина: подопечная не имеет свободного времени для спасения.",
+      "url": "editorial/angel-hranitel-podal-zayavlenie-ob-uvolnenii.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "ded-moroz-predyavlyaet-pasport",
       "title": "Дед Мороз предъявляет паспорт",
       "date": "2026-12-26",
