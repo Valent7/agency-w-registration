@@ -52,6 +52,18 @@ class TestOpening(unittest.TestCase):
                         instruction="Только замени слово")
         self.assertEqual(json.loads(ask.call_args.args[1])["текст для правки"], GOOD)
 
+    def test_question_count_does_not_change_draft_or_revision(self):
+        for count in (0, 3, 20, 21):
+            with self.subTest(count=count):
+                text = "Здравствуйте! Я Неона. Рада знакомству." + "".join(
+                    f" Вариант {n}?" for n in range(count))
+                ask = Mock(return_value=text)
+                self.assertEqual(opening.compose(candidate(), PILOT_OWNER, ask, ""), text)
+                ask.assert_called_once()
+                edit = Mock(return_value=text)
+                self.assertEqual(editor.revise_draft(OLD, "Просто познакомься", edit), text)
+                edit.assert_called_once()
+
     def test_fail_closed(self):
         for result in ("", "Я Неона. Вот оффер по клиентам", "Я Неона. Лид-магнит", OLD,
                        GOOD + " Второй вопрос?", GOOD + " Подробнее.", "Я Неона. Нашла вам клиентов."):

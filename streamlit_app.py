@@ -6482,8 +6482,6 @@ def neona_first_message_blockers(message, contact=None):
     problems = []
     if not message:
         return ["Пустое сообщение"]
-    if message.count("?") > 1:
-        problems.append("В первом сообщении больше одного вопроса")
     lowered = message.casefold()
     if re.search(r"компенсационн|реферальн|монетизац|окупаемост|доход\b", lowered):
         problems.append("Первый контакт не должен обсуждать заработок и чужие планы")
@@ -6517,12 +6515,6 @@ def validate_neona_first_message(message, owner_name):
     )
     if not any(re.search(pattern, message[:600]) for pattern in identity_patterns):
         notes.append("проверьте, понятно ли человеку, что пишет Неона")
-
-    question_count = message.count("?")
-    if question_count == 0:
-        notes.append("обычно лучше оставить один лёгкий вопрос, чтобы человеку было проще ответить")
-    elif question_count > 1:
-        notes.append("в сообщении больше одного вопроса — для первого контакта лучше один")
 
     awkward_old_phrases = (
         "понятный путь входа",

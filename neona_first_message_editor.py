@@ -349,9 +349,9 @@ def revise_draft(original, instruction, revise):
                 "Если в представлении есть имя того, от чьего лица пишешь, сохрани его дословно. "
                 "Не заменяй имя должностью. Если имени нет, не выдумывай его. "
                 "Прояви немного самоиронии или любопытства, без дежурного опроса об увлечениях. "
-                "Не описывай цель сообщения и не цитируй задание. Одна живая фраза после представления, до 12 слов. "
+                "Не описывай цель сообщения и не цитируй задание. После представления пиши живо и по смыслу. "
                 "Не придумывай сведений о человеке. Без услуг, деловых тем, "
-                "ссылок, рутины, встреч и вопросов о работе. Не более одного вопроса."
+                "ссылок, рутины, встреч и вопросов о работе. Решай по смыслу, нужны ли вопросы и сколько."
             )
             if not _PITCH.search(original):
                 request += ("\nПредыдущий вариант уже отвергнут. Не повторяй его шутку или вопрос. "
@@ -375,7 +375,7 @@ def revise_draft(original, instruction, revise):
         raise RuntimeError("Новый вариант повторяет прежний. Черновик не заменён.")
     if intro and re.search(r"\b(?:помощница|секретарь(?:[‑-]референт)?)\s+(?:вашего |моего |своего )?руководителя\b", result, re.I):
         raise RuntimeError("В представлении осталась обезличенная должность. Предыдущий черновик сохранён.")
-    if intro and (_PITCH.search(result) or result.count("?") > 1 or len(result.split()) > 60
+    if intro and (_PITCH.search(result) or len(result.split()) > 60
                   or not re.search(r"\bнеона\b", result, re.I)):
         raise RuntimeError("Вариант не подходит для простого знакомства. Черновик не заменён.")
     return result
@@ -435,7 +435,7 @@ def render_editor(owner_id, contact_id, draft, save, revise, validate, transport
                                 prefix=f"{row['revision']}:{text}".encode()) if audio else ""
             request = "\n".join(filter(None, (instruction.strip(), spoken)))
             if rewrite:
-                request = "Напиши заново с другой идеей и другим вопросом. " + request
+                request = "Напиши заново с другой идеей. " + request
             if request:
                 token = _digest(f"{row['revision']}:{text}\n{request}")
                 claim(owner_id, contact_id, "revise_business_v2" if business else "revise", token)

@@ -14,6 +14,7 @@ def load_editor_functions():
         "candidate_first_name",
         "normalize_neona_first_greeting",
         "neona_first_message_blockers",
+        "validate_neona_first_message",
         "generate_neona_first_message",
         "ask_neona_draft",
         "ensure_neona_identity",
@@ -161,7 +162,30 @@ class FirstMessageQualityTests(unittest.TestCase):
         ))
         self.assertTrue(check("Давайте сравним компенсационные планы и монетизацию."))
         self.assertTrue(check("У нас есть бесплатный тест вашего AI-ассистента."))
-        self.assertTrue(check("Первый вопрос? Второй вопрос?"))
+        self.assertTrue(check("Первый вопрос? Второй вопрос? Обещаем доход."))
+
+    def test_questions_neither_block_nor_trigger_editorial_notes(self):
+        check = self.fns["neona_first_message_blockers"]
+        notes = bind(self.fns["validate_neona_first_message"],
+                     dict(self.fns, NEONA_FIRST_MESSAGE_FORBIDDEN=()))
+        for count in (0, 1, 2, 3, 20, 21):
+            with self.subTest(count=count):
+                text = "Здравствуйте! Я Неона. " + " ".join(
+                    f"Подойдёт вариант {n}?" for n in range(count))
+                self.assertEqual(check(text), [])
+                self.assertEqual(notes(text, ""), [])
+
+    def test_multiple_questions_need_no_provider_retry(self):
+        from unittest.mock import Mock
+        text = "Здравствуйте! Я Неона. Что отнимает время? Переписка? Подготовка встреч?"
+        ask = Mock(return_value=text)
+        scope = dict(self.fns, ask_neona_draft=ask,
+                     build_neona_first_message_system_prompt=lambda _: "",
+                     choose_neona_magnet=lambda _: "",
+                     finalize_neona_first_message=lambda value, *_: value)
+        generate = bind(self.fns["generate_neona_first_message"], scope)
+        self.assertEqual(generate("", {}, {}), text)
+        ask.assert_called_once()
 
 
 if __name__ == "__main__":
