@@ -3093,10 +3093,8 @@ async def _resolve_first_outreach_entity(
                 source_group_visible = True
                 break
         if not source_group_visible:
-            raise RuntimeError(
-                "Telegram-группа, из которой найден кандидат, сейчас "
-                "недоступна подключённому аккаунту."
-            )
+            from neona_first_message_editor import SourceGroupUnverified
+            raise SourceGroupUnverified()
 
         if recipient_access_hash not in (None, ""):
             try:

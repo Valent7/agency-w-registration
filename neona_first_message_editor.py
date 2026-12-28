@@ -267,6 +267,16 @@ def save_revision(owner_id, contact_id, base, text):
     return result
 
 
+class SourceGroupUnverified(RuntimeError):
+    """Raised only before the Telegram send call, never on a transport error."""
+
+    def __init__(self):
+        super().__init__(
+            "Исходная группа не найдена среди проверенных диалогов Telegram. "
+            "Сообщение не отправлено. Выберите другую карточку."
+        )
+
+
 def send_reviewed(owner_id, contact_id, base, text, transport):
     if base["state"] != "ready" or not text.strip():
         raise RuntimeError("Отправка уже выполнена или ожидает проверки.")
@@ -279,7 +289,16 @@ def send_reviewed(owner_id, contact_id, base, text, transport):
     if not _transition(owner_id, contact_id, base, intent):
         raise RuntimeError("Открыта устаревшая редакция. Проверьте текущий текст и нажмите отправку заново.")
     claim(owner_id, contact_id, "send")
-    receipt = transport(text)
+    try:
+        receipt = transport(text)
+    except SourceGroupUnverified:
+        # Keep the one-shot claim. Never reopen an attempt on a missing receipt.
+        blocked = {**intent, "state": "source_unverified"}
+        del blocked["dispatched_at"]
+        blocked["checked_at"] = datetime.now(timezone.utc).isoformat()
+        if not _transition(owner_id, contact_id, intent, blocked):
+            raise RuntimeError("Результат проверки группы не сохранён. Повтор заблокирован.")
+        raise
     if int(receipt.get("message_id") or 0) <= 0:
         raise RuntimeError("Telegram не подтвердил отправку.")
     final = {**intent, "state": "sent", "message_id": int(receipt["message_id"]),
@@ -409,6 +428,8 @@ def render_editor(owner_id, contact_id, draft, save, revise, validate, transport
         st.text_area("Первое сообщение Неоны", value=original, key=key, height=160, disabled=True)
         if row["state"] == "sent":
             st.success("Сообщение отправлено. Повторная отправка недоступна.")
+        elif row["state"] == "source_unverified":
+            st.warning(str(SourceGroupUnverified()))
         else:
             st.warning("Отправка ожидает сверки с Telegram. Повтор заблокирован.")
         return
