@@ -4697,6 +4697,32 @@ def _make_plan(
     return plan
 
 
+def _safe_general_task(task: dict[str, Any]) -> dict[str, Any]:
+    """Keep provider failures out of approval, including previously saved tasks."""
+    if task.get("task_kind") != "general":
+        return task
+    result = task.get("result")
+    if not isinstance(result, dict) or "general_answer" not in result:
+        return task
+    answer = str(result.get("general_answer") or "").strip()
+    if answer and not answer.startswith((
+        "Ошибка OpenAI:", "OpenAI вернул ошибку без пояснения.",
+        "Не удалось связаться с ИИ.", "Не удалось обработать ответ OpenAI.",
+        "Ключ OpenAI не найден в настройках приложения.",
+        "ИИ не сформировал ответ.", "Не удалось выполнить интеллектуальную часть:",
+        "Поручение понятно, но интеллектуальный исполнитель сейчас недоступен.",
+    )):
+        return task
+
+    failure = "Не удалось подготовить ответ. Проверьте доступность сервиса."
+    if answer.startswith("Ошибка OpenAI:") and "project_spend_limit_exceeded" in answer:
+        failure = "Ответ не подготовлен. Исчерпан лимит расходов проекта OpenAI."
+    safe = dict(result)
+    safe.pop("general_answer")
+    safe["general_error"] = failure
+    return {**task, "status": "Ошибка", "result": safe}
+
+
 def _process_assignment(
     owner_id: int,
     owner_name: str,
@@ -4968,7 +4994,7 @@ def _process_assignment(
             )
             status = "Готово к утверждению"
 
-    return {
+    return _safe_general_task({
         "assignment": assignment,
         "task_kind": "+".join(intents),
         "status": status,
@@ -4981,7 +5007,7 @@ def _process_assignment(
         },
         "result": result,
         "created_at": datetime.now(UTC).isoformat(),
-    }
+    })
 
 
 def _transcribe_audio(audio_bytes: bytes, filename: str = "stagirite-command.wav") -> str:
@@ -9092,6 +9118,10 @@ def _render_result(
                 "сам видеофайл в ИИ не отправляется."
             )
 
+    if task.get("task_kind") == "general" and result.get("general_error"):
+        st.warning(result["general_error"])
+        return
+
     general_answer = str(
         result.get("general_answer")
         or ""
@@ -9322,7 +9352,7 @@ def render_stagirite_center(
 
     tasks, persistent = _load_tasks(owner_id)
     visible_tasks = [
-        item for item in tasks
+        _safe_general_task(item) for item in tasks
         if str(item.get("task_kind") or "") != DAILY_CANDIDATE_TASK_KIND
     ]
 
