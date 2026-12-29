@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "chelovek-kotoryy-kupil-sebe-chetverg",
+      "title": "Человек, который купил себе четверг",
+      "date": "2026-12-29",
+      "category": "Рождественские истории",
+      "summary": "— Мне нужен четверг. Целиком. И чтобы ни одного человека! — Миллионер думал, что купил время. Но кто-то забыл предупредить его о главном условии.",
+      "url": "editorial/chelovek-kotoryy-kupil-sebe-chetverg.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "angel-hranitel-podal-zayavlenie-ob-uvolnenii",
       "title": "Ангел-хранитель подал заявление об увольнении",
       "date": "2026-12-27",
