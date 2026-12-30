@@ -8243,6 +8243,23 @@ def claim_social_registration_token(token, telegram_id, member_code):
         return {"ok": False, "reason": "data_error", "error": str(exc)[:500]}
 
 
+def personal_site_for(telegram_id: int | str) -> str | None:
+    """Только подтверждённый Telegram ID, без параметров ссылки или имени."""
+    key = str(telegram_id)
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", key):
+        return None
+    try:
+        hosts = json.loads(_runtime_secret("AGENCY_PERSONAL_SITES") or "{}")
+        host = hosts.get(key) if isinstance(hosts, dict) else None
+        if not isinstance(host, str) or len(host) > 253:
+            return None
+        if not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+            return None
+        return "https://" + host
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def load_member_record(telegram_id):
     try:
         response = requests.get(
@@ -8830,6 +8847,11 @@ if telegram_login_valid or remembered_data:
             "🗺️ Развитие",
             "👤 Профиль",
         ]
+        site_url = personal_site_for(telegram_id)
+        if site_url:
+            main_menu_options.insert(2, "🌐 Мой сайт")
+        elif st.session_state.get("main_section") == "🌐 Мой сайт":
+            st.session_state["main_section"] = "☀️ День"
         if talkback_mode:
             # Вертикальный список проще и предсказуемее читается TalkBack.
             # Значения оставляем прежними, чтобы вся существующая логика
@@ -8843,6 +8865,7 @@ if telegram_login_valid or remembered_data:
                 "👥 Команда": "Команда",
                 "🗺️ Развитие": "Развитие",
                 "👤 Профиль": "Профиль",
+                "🌐 Мой сайт": "Мой сайт",
             }
             main_section = st.radio(
                 "Главное меню Агентства W",
@@ -14631,6 +14654,20 @@ if telegram_login_valid or remembered_data:
 
         elif main_section == "🗺️ Развитие":
             render_agency_development()
+
+        elif main_section == "🌐 Мой сайт" and site_url:
+            st.markdown("### 🌐 Мой сайт")
+            with st.container(border=True):
+                st.markdown(f"**{site_url.removeprefix('https://')}** · Закрытый просмотр")
+                st.write("Здесь можно изменить тексты, заменить фото, добавить статью и проверить заявки на встречи.")
+                st.link_button("Редактировать сайт", site_url + "/my-site", type="primary")
+                st.link_button("Открыть сайт", site_url + "/")
+                st.info(
+                    "Редактор откроется в отдельной вкладке. Если появится окно входа, "
+                    "используйте аккаунт ChatGPT, на который пришло приглашение. "
+                    "Сохраните черновик, проверьте его и нажмите «Обновить закрытый сайт». "
+                    "Изменения увидят только те, кому открыт доступ."
+                )
 
         elif main_section == "👤 Профиль":
             inviter_text = referral_code if referral_code else "не указан"
