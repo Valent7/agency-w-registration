@@ -2,6 +2,15 @@
   "version": 1,
   "articles": [
     {
+      "slug": "kak-iskusstvennyy-intellekt-poveril-v-deda-moroza",
+      "title": "Как искусственный интеллект поверил в Деда Мороза",
+      "date": "2026-12-30",
+      "category": "Рождественские истории",
+      "summary": "— Неона, а ты можешь попросить у Деда Мороза не игрушку, а два часа для мамы?",
+      "url": "editorial/kak-iskusstvennyy-intellekt-poveril-v-deda-moroza.html",
+      "origin": "editorial_plan"
+    },
+    {
       "slug": "chelovek-kotoryy-kupil-sebe-chetverg",
       "title": "Человек, который купил себе четверг",
       "date": "2026-12-29",
