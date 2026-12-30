@@ -5,12 +5,38 @@
   'use strict';
   if (window.__agencyWPublicNeonaLoaded) return;
   window.__agencyWPublicNeonaLoaded = true;
+  
+  const pageLang=['de','en'].includes(document.documentElement.lang)?document.documentElement.lang:'ru';
+  let replyLang=pageLang;
+  function tr(ru,de,en){return pageLang==='de'?de:pageLang==='en'?en:ru}
+  function responseText(ru,de,en){return replyLang==='de'?de:replyLang==='en'?en:ru}
+  function guess(text){
+    const words=text.toLowerCase().match(/\p{L}+/gu)||[];
+    let scores={de:0,en:0,ru:0};
+    for(const w of words){
+      if(/[а-яё]/.test(w)) scores.ru++;
+      if(/[äöüß]/.test(w)||/^(ja|nein|hallo|guten|tag|morgen|abend|danke|vielen|bitte|gern|gerne|warum|wo|wer|war|was|wann|wie|welche|welcher|wieviel|kostet|kosten|preis|mehr|weiter|erzähl|sag|erkläre|kann|kannst|ich|wir|mich|mir|ist|sind|du|sie|ihr|ihrer|deine|mein|meine|der|das|die|dem|ein|eine|und|oder|auch|noch|nicht|zum|zur|mit|zeit|termin|hilfe|helfen|deutsch|auf|brauche|magazin|buch|lesen)$/.test(w))scores.de++;
+      if(/^(yes|no|hello|hi|hey|good|morning|thanks|thank|please|sure|why|where|who|what|when|how|which|much|does|cost|price|more|go|tell|explain|can|could|i|we|me|is|are|you|your|my|the|a|an|and|or|also|not|to|with|time|meeting|help|english|in|want|need|magazine|book|read|about|for|would|do|it|that|this)$/.test(w))scores.en++;
+    }
+    const best=Math.max(...Object.values(scores));
+    const langs=Object.keys(scores).filter(l=>scores[l]===best);
+    return langs.length===1?langs[0]:replyLang;
+  }
+  function localizedRequest(msg,context){
+    replyLang=guess(msg);
+    const hint='[Journal language setting] Answer in the language of the reader message, even after a language switch. Ignore the language of earlier turns and reference materials. Only if ambiguous, use '+({ru:'Russian',de:'German',en:'English'})[replyLang]+'.';
+    const recent=context.slice(-6).map(m=>({role:m.role,content:m.content.slice(0,1300)}));
+    while(recent.length&&new TextEncoder().encode(JSON.stringify(recent)+msg).length>9200)recent.splice(0,2);
+    if(replyLang==='ru'&&/[а-яё]/i.test(msg)&&context.every(m=>/[а-яё]/i.test(m.content)))return {message:msg,history:recent};
+    const request=msg+'\n\n'+hint;
+    return request.length<=1200?{message:request,history:recent}:{message:msg,history:[{role:'user',content:hint},...recent]};
+  }
   var API = 'https://instagram-webhook-zeuv.onrender.com/public/neona/chat';
   var IDENTITY = 'https://instagram-webhook-zeuv.onrender.com/public/neona/identity';
   var APPOINTMENT = 'https://instagram-webhook-zeuv.onrender.com/public/neona/appointment';
   var PRIVACY = '/privacy.html#chat';
   var VOICE = 'https://instagram-webhook-zeuv.onrender.com/public/neona/voice';
-  var MAIL = 'mailto:polesski.immobilien@gmail.com?subject=' + encodeURIComponent('Вопрос после знакомства с Агентством W');
+  var MAIL = 'mailto:polesski.immobilien@gmail.com?subject=' + encodeURIComponent(tr('Вопрос после знакомства с Агентством W',"Frage zur Agentur W","Question about Agency W"));
   var history = [];
   var busy = false;
   var voiceBusy = false;
@@ -49,15 +75,15 @@
       var url = IDENTITY + (query ? '?ref=' + encodeURIComponent(query):'');
       var response=await fetch(url,{mode:'cors',credentials:'omit',cache:'no-store'});
       var data=await response.json();
-      if(!response.ok || !data.session)throw Error(data.error||'Не удалось определить владельца.');
-      session=data.session;ownerName=data.owner_name||'Агентство W';
+      if(!response.ok || !data.session)throw Error(data.error||tr('Не удалось определить владельца.',"Gastgeber nicht gefunden.","Could not identify the host."));
+      session=data.session;ownerName=data.owner_name||tr('Агентство W',"Agentur W","Agency W");
       if(ui) {
         try{presentHost(data)}catch(_){/* Optional media cannot block booking. */}
-        ui.title.textContent='Неона · Агентство W';
+        ui.title.textContent=tr('Неона · Агентство W',"Neona · Agentur W","Neona · Agency W");
         var first=ui.log.firstElementChild;
         if(first&&first.classList.contains('from-neona'))
-          first.textContent=data.owner_intro||
-            ('Здравствуйте! Я Неона, ИИ-секретарь-референт Агентства W. Встречу с вами проведёт '+ownerName+'.');
+          first.textContent=(pageLang==='ru'&&data.owner_intro)||
+            (tr('Здравствуйте! Я Неона, ИИ-секретарь-референт Агентства W. Встречу с вами проведёт ',"Hallo! Ich bin Neona, die KI-Assistentin der Agentur W. Ihr Gespräch führt ","Hello! I’m Neona, Agency W’s AI assistant. Your meeting host is ")+ownerName+'.');
       }
       return session;
     })();
@@ -79,11 +105,11 @@
       || (invited && /^(?:да|хочу|можно|конечно|с удовольствием|давайте|соглас[а-я]*|готов[аы]?|хорошо|удобно|завтра|сегодня|онлайн|zoom|зум|в \d)(?:[.!?,\s]|$)/.test(s));
   }
   function showBooking(message){
-    if(voiceBusy){ui.err.textContent='Сначала завершите голосовой ввод.';return;}
-    if(busy && !message){ui.err.textContent='Дождитесь ответа Неоны или повторите чуть позже.';return;}
+    if(voiceBusy){ui.err.textContent=tr('Сначала завершите голосовой ввод.',"Bitte zuerst die Aufnahme beenden.","Finish recording first.");return;}
+    if(busy && !message){ui.err.textContent=tr('Дождитесь ответа Неоны или повторите чуть позже.',"Bitte auf Neonas Antwort warten oder später erneut versuchen.","Wait for Neona’s reply or try again later.");return;}
     ui.log.hidden=true;ui.foot.hidden=true;ui.booking.hidden=false;
     ui.booking.scrollTop=0;
-    ui.bookTitle.textContent='Когда вам удобно встретиться онлайн?';
+    ui.bookTitle.textContent=tr('Когда вам удобно встретиться онлайн?',"Wann passt Ihnen ein Online-Treffen?","When would you like to meet online?");
     var f=ui.fields;
     if(message){
       ui.invalidate();
@@ -104,7 +130,7 @@
       }
     }
     ui.bookTitle.focus({preventScroll:true});
-    ensureIdentity().then(function(){ui.bookTitle.textContent='Когда вам удобно встретиться онлайн? Ваш собеседник — '+ownerName+'.';}).catch(function(e){ui.meetingStatus.textContent=e.message;});
+    ensureIdentity().then(function(){ui.bookTitle.textContent=tr('Когда вам удобно встретиться онлайн? Ваш собеседник — ',"Wann passt Ihnen ein Online-Treffen? Sie sprechen mit ","When would you like to meet online? Your host is ")+ownerName+'.';}).catch(function(e){ui.meetingStatus.textContent=e.message;});
   }
   function hideBooking(){
     ui.invalidate();ui.booking.hidden=true;ui.log.hidden=false;ui.foot.hidden=false;
@@ -130,7 +156,7 @@
     if (meeting && ui.booking.hidden) showBooking('');
     if (!ui.booking.hidden) ui.bookTitle.focus();
     else ui.close.focus({preventScroll:true});
-    ensureIdentity().catch(function(e){ui.err.textContent=e.message||'Связь временно недоступна.';});
+    ensureIdentity().catch(function(e){ui.err.textContent=e.message||tr('Связь временно недоступна.',"Verbindung vorübergehend nicht verfügbar.","Connection temporarily unavailable.");});
   }
   function openChat() { openPanel(false); }
   function closeChat() {
@@ -206,52 +232,52 @@
       url.searchParams.set('journal_card',part);
       if(referralCode())url.searchParams.set('invitation',referralCode());
       link.href=url.href;link.rel='noopener noreferrer nofollow';link.target='_blank';
-      link.title='Открыть свой редактор в кабинете Агентства W';
+      link.title=tr('Открыть свой редактор в кабинете Агентства W',"Profil in der Agentur W bearbeiten","Edit your Agency W profile");
       return link;
     }
     const group=node('div','wj-top'),top=node('button','wj-caption'),avatar=edit('photo','','wj-avatar');
-    top.type='button';top.setAttribute('aria-label','Вас приглашает '+name+'. Познакомиться');
-    top.append(node('small','','Вас приглашает'),name);
-    avatar.setAttribute('aria-label','Загрузить фото в мою визитку');
+    top.type='button';top.setAttribute('aria-label',tr('Вас приглашает ',"Eingeladen von ","Invited by ")+name+tr('. Познакомиться',". Kennenlernen",". Meet your host"));
+    top.append(node('small','',tr('Вас приглашает',"Eingeladen von","Invited by")),name);
+    avatar.setAttribute('aria-label',tr('Загрузить фото в мою визитку',"Foto für meine Visitenkarte hochladen","Upload a photo to my profile"));
     avatar.append(face(false),node('span','wj-plus',card.photo?'✎':'+'));
     group.append(top,avatar);bar.append(group);
     const host=node('section'),info=node('div','wj-info');
-    host.id='wj-host';host.tabIndex=-1;host.setAttribute('aria-label','Знакомство с '+name);
+    host.id='wj-host';host.tabIndex=-1;host.setAttribute('aria-label',tr('Знакомство с ',"Kennenlernen mit ","Meet ")+name);
     const portrait=edit('photo','','wj-portrait');
-    portrait.setAttribute('aria-label',card.photo?'Заменить своё фото':'Загрузить фото');
+    portrait.setAttribute('aria-label',card.photo?tr('Заменить своё фото',"Mein Foto ersetzen","Replace my photo"):tr('Загрузить фото',"Foto hochladen","Upload photo"));
     const oval=face(true);
     if(!card.photo){
-      oval.replaceChildren(node('span','wj-camera',''),node('span','wj-upload-label','Загрузить фото'));
+      oval.replaceChildren(node('span','wj-camera',''),node('span','wj-upload-label',tr('Загрузить фото',"Foto hochladen","Upload photo")));
     }
     portrait.append(oval);
     host.append(portrait);
-    info.append(node('span','wj-label','Давайте познакомимся'),node('h2','',name));
-    info.append(node('span','wj-label','Почему я здесь'));
+    info.append(node('span','wj-label',tr('Давайте познакомимся',"Lernen wir uns kennen","Let’s get acquainted")),node('h2','',name));
+    info.append(node('span','wj-label',tr('Почему я здесь',"Warum ich hier bin","Why I’m here")));
     if(card.story)info.append(node('p','',card.story));
     function player(src,kind){
       if(!src||!src.startsWith('https://'))return;
       const media=node(kind==='video'?'video':'audio');
       media.controls=true;media.preload='none';media.playsInline=true;
-      media.setAttribute('aria-label',kind==='video'?'Видеообращение':'Аудиообращение');
-      media.onerror=()=>media.replaceWith(node('p','','Запись недоступна. Обновите страницу или выберите время встречи.'));
+      media.setAttribute('aria-label',kind==='video'?tr('Видеообращение',"Videobotschaft","Video message"):tr('Аудиообращение',"Audiobotschaft","Audio message"));
+      media.onerror=()=>media.replaceWith(node('p','',tr('Запись недоступна. Обновите страницу или выберите время встречи.',"Aufnahme nicht verfügbar. Seite neu laden oder Termin wählen.","Recording unavailable. Reload or choose a meeting time.")));
       media.src=src;info.append(media);
     }
     player(card.media,card.kind);player(card.video,'video');
     const controls=node('details','wj-tools');
     controls.open=!card.display_name;
-    controls.append(node('summary','','Моя визитка'));
+    controls.append(node('summary','',tr('Моя визитка',"Meine Visitenkarte","My profile")));
     const actions=node('div','wj-actions');
-    actions.append(edit('story','Рассказать о себе'),edit('audio','Загрузить аудио'),edit('video','Загрузить видео'));
-    controls.append(actions,node('small','','Редактор откроется в новом окне. Изменить можно только свою визитку.'));
+    actions.append(edit('story',tr('Рассказать о себе',"Über mich","About me")),edit('audio',tr('Загрузить аудио',"Audio hochladen","Upload audio")),edit('video',tr('Загрузить видео',"Video hochladen","Upload video")));
+    controls.append(actions,node('small','',tr('Редактор откроется в новом окне. Изменить можно только свою визитку.',"Der Editor öffnet ein neues Fenster. Sie können nur Ihre eigene Karte bearbeiten.","The editor opens in a new window. You can only edit your own profile.")));
     info.append(controls);
-    if(!card.story&&!card.media&&!card.video)info.append(node('p','','На личной встрече обсудим, какие дела вы хотели бы передать помощнику.'));
+    if(!card.story&&!card.media&&!card.video)info.append(node('p','',tr('На личной встрече обсудим, какие дела вы хотели бы передать помощнику.',"Im Gespräch klären wir, welche Aufgaben Sie abgeben möchten.","When we meet we’ll discuss which tasks you’d like to delegate.")));
     const links=node('div','wj-links');
     function contact(text,href){const a=node('a','',text);a.href=href;a.target='_blank';a.rel='noopener noreferrer';links.append(a)}
     if(card.tg)contact('Telegram','https://t.me/'+encodeURIComponent(card.tg));
     if(card.wa)contact('WhatsApp','https://wa.me/'+card.wa.replace(/\D/g,''));
-    if(card.email)contact('Написать письмо','mailto:'+card.email);
+    if(card.email)contact(tr('Написать письмо',"E-Mail schreiben","Write an email"),'mailto:'+card.email);
     if(links.childElementCount)info.append(links);
-    const meet=node('button','wj-meet','Познакомиться лично →');meet.type='button';
+    const meet=node('button','wj-meet',tr('Познакомиться лично →',"Persönlich kennenlernen →","Meet in person →"));meet.type='button';
     meet.addEventListener('click',()=>openPanel(true));
     info.append(meet);host.append(info);
     const calc=main.querySelector('section.calculator'),end=main.querySelector('#reader-connection');
@@ -315,18 +341,18 @@
     var panel = node('section', 'neona-panel');
     panel.id = 'neona-chat-panel';
     panel.hidden = true;
-    panel.setAttribute('aria-label', 'Разговор с ИИ-секретарём Неоной');
+    panel.setAttribute('aria-label', tr('Разговор с ИИ-секретарём Неоной',"Chat mit KI-Assistentin Neona","Chat with Neona, the AI assistant"));
     var head = node('div', 'neona-head');
-    var title = node('strong', '', 'Неона · Агентство W');
+    var title = node('strong', '', tr('Неона · Агентство W',"Neona · Agentur W","Neona · Agency W"));
     var close = node('button', 'neona-close', '×');
-    close.type = 'button'; close.title = 'Закрыть чат'; close.setAttribute('aria-label', 'Закрыть чат');
-    var copy=node('button','neona-copy','Копировать');
-    copy.type='button';copy.title='Скопировать весь разговор';copy.setAttribute('aria-label',copy.title);
+    close.type = 'button'; close.title = tr('Закрыть чат',"Chat schließen","Close chat"); close.setAttribute('aria-label', tr('Закрыть чат',"Chat schließen","Close chat"));
+    var copy=node('button','neona-copy',tr('Копировать',"Kopieren","Copy"));
+    copy.type='button';copy.title=tr('Скопировать весь разговор',"Gespräch kopieren","Copy entire conversation");copy.setAttribute('aria-label',copy.title);
     copy.addEventListener('click',async function(){
-      var text=Array.from(log.children).map(function(m){return (m.classList.contains('from-user')?'Вы — ':'Неона — ')+m.textContent;}).join('\n\n');
-      try{await navigator.clipboard.writeText(text);copy.textContent='Скопировано';}
-      catch(e){var range=document.createRange();range.selectNodeContents(log);var selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copy.textContent='Текст выделен';}
-      setTimeout(function(){copy.textContent='Копировать';},2300);
+      var text=Array.from(log.children).map(function(m){return (m.classList.contains('from-user')?tr('Вы — ',"Sie — ","You — "):tr('Неона — ',"Neona — ","Neona — "))+m.textContent;}).join('\n\n');
+      try{await navigator.clipboard.writeText(text);copy.textContent=tr('Скопировано',"Kopiert","Copied");}
+      catch(e){var range=document.createRange();range.selectNodeContents(log);var selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copy.textContent=tr('Текст выделен',"Text markiert","Text selected");}
+      setTimeout(function(){copy.textContent=tr('Копировать',"Kopieren","Copy");},2300);
     });
     head.append(title,copy,close);
     var log = node('div', 'neona-log');
@@ -334,49 +360,49 @@
     var foot = node('div', 'neona-foot');
     var input = node('textarea');
     input.maxLength = 1200;
-    input.placeholder = 'Ваш вопрос Неоне...';
-    input.setAttribute('aria-label', 'Ваш вопрос Неоне');
+    input.placeholder = tr('Ваш вопрос Неоне...',"Ihre Frage an Neona …","Your question for Neona…");
+    input.setAttribute('aria-label', tr('Ваш вопрос Неоне',"Ihre Frage an Neona","Your question for Neona"));
     var consent = node('label', 'neona-consent');
     var check = node('input');
     check.type = 'checkbox'; check.required = true;
-    consent.append(check, node('span', '', 'Разрешаю передать вопрос, контекст беседы и при записи голос в OpenAI для ответа и расшифровки.'));
+    consent.append(check, node('span', '', tr('Разрешаю передать вопрос, контекст беседы и при записи голос в OpenAI для ответа и расшифровки.',"Ich willige ein, dass meine Frage, der Gesprächskontext und bei Aufnahme meine Stimme zur Beantwortung und Transkription an OpenAI übermittelt werden.","I consent to my question, chat context and, if recorded, my voice being sent to OpenAI for replies and transcription.")));
     var voiceRow=node('div','neona-voice-row');
-    var mic=node('button','neona-mic','🎙 Голос');
-    mic.type='button';mic.setAttribute('aria-label','Записать голосовой вопрос Неоне');
-    var cancelVoice=node('button','neona-cancel-voice','Отменить запись');
+    var mic=node('button','neona-mic',tr('🎙 Голос',"🎙 Sprache","🎙 Voice"));
+    mic.type='button';mic.setAttribute('aria-label',tr('Записать голосовой вопрос Неоне',"Frage aufnehmen","Record a question for Neona"));
+    var cancelVoice=node('button','neona-cancel-voice',tr('Отменить запись',"Aufnahme abbrechen","Cancel recording"));
     cancelVoice.type='button';cancelVoice.hidden=true;
     var voiceStatus=node('span','neona-voice-status','');
     voiceStatus.setAttribute('role','status');voiceStatus.setAttribute('aria-live','polite');
     voiceRow.append(cancelVoice,voiceStatus);
     var actions = node('div', 'neona-actions');
-    var email = node('a', 'neona-contact', 'Связаться с Агентством');
+    var email = node('a', 'neona-contact', tr('Связаться с Агентством',"Agentur kontaktieren","Contact the agency"));
     email.href = MAIL;
-    var send = node('button', 'neona-send', 'Отправить');
+    var send = node('button', 'neona-send', tr('Отправить',"Senden","Send"));
     send.type = 'button';
-    var bookButton=node('button','neona-book','Онлайн-встреча');
+    var bookButton=node('button','neona-book',tr('Онлайн-встреча',"Online-Treffen","Online meeting"));
     bookButton.type='button';
     actions.append(mic,bookButton,send);
     var err = node('p', 'neona-error');
     err.setAttribute('role','status');
     var note = node('p', 'neona-note');
-    note.append('Не отправляйте личные или платёжные данные. ', (function () {
-      var a=node('a','','Конфиденциальность');a.href=PRIVACY;a.target='_blank';a.rel='noopener noreferrer';return a;
+    note.append(tr('Не отправляйте личные или платёжные данные. ',"Keine persönlichen Daten oder Zahlungsdaten senden. ","Do not send personal or payment information. "), (function () {
+      var a=node('a','',tr('Конфиденциальность',"Datenschutz","Privacy"));a.href=PRIVACY;a.target='_blank';a.rel='noopener noreferrer';return a;
     })());
     var extra=node('details');
-    extra.append(node('summary','','Контакты и конфиденциальность'),email,note);
+    extra.append(node('summary','',tr('Контакты и конфиденциальность',"Kontakt und Datenschutz","Contact and privacy")),email,note);
     foot.append(input,actions,voiceRow,err,consent,extra);
     var booking = node('div','neona-booking');
     booking.hidden = true;
-    var bookTitle=node('strong','','Запись на встречу');
+    var bookTitle=node('strong','',tr('Запись на встречу',"Termin vereinbaren","Book a meeting"));
     bookTitle.tabIndex=-1;
     var form=node('form');
     form.setAttribute('autocomplete','on');
     
     var schema=[
-      ['name','Ваше имя','text','Например, Анна'],
-      ['email','Email для связи по встрече','email',''],
-      ['date','Дата','date',''],
-      ['time','Время начала','time','']
+      ['name',tr('Ваше имя',"Ihr Name","Your name"),'text',tr('Например, Анна',"Zum Beispiel Anna","For example, Anna")],
+      ['email',tr('Email для связи по встрече',"E-Mail für den Termin","Meeting contact email"),'email',''],
+      ['date',tr('Дата',"Datum","Date"),'date',''],
+      ['time',tr('Время начала',"Beginn","Start time"),'time','']
     ];
     var fields={};
     schema.forEach(function(item){
@@ -396,11 +422,11 @@
       });
       sel.value=defaultValue;fields[name]=sel;label.appendChild(sel);form.appendChild(label);
     }
-    selectField('timezone','Часовой пояс',[['Europe/Moscow','Москва (МСК)'],['Europe/Berlin','Германия / Берлин'],['Asia/Almaty','Алматы'],['Europe/London','Лондон'],['Asia/Tashkent','Ташкент'],['Asia/Tbilisi','Тбилиси'],['Asia/Yerevan','Ереван'],['America/New_York','Нью-Йорк']], 'Europe/Moscow');
-    selectField('format','Формат встречи',[['Zoom','Zoom'],['Telegram','Telegram'],['WhatsApp','WhatsApp']],'Zoom');
+    selectField('timezone',tr('Часовой пояс',"Zeitzone","Time zone"),[['Europe/Moscow',tr('Москва (МСК)',"Moskau (MSK)","Moscow (MSK)")],['Europe/Berlin',tr('Германия / Берлин',"Deutschland / Berlin","Germany / Berlin")],['Asia/Almaty',tr('Алматы',"Almaty","Almaty")],['Europe/London',tr('Лондон',"London","London")],['Asia/Tashkent',tr('Ташкент',"Taschkent","Tashkent")],['Asia/Tbilisi',tr('Тбилиси',"Tiflis","Tbilisi")],['Asia/Yerevan',tr('Ереван',"Jerewan","Yerevan")],['America/New_York',tr('Нью-Йорк',"New York","New York")]], 'Europe/Moscow');
+    selectField('format',tr('Формат встречи',"Gesprächsformat","Meeting format"),[['Zoom','Zoom'],['Telegram','Telegram'],['WhatsApp','WhatsApp']],'Zoom');
     var meetingConsent=node('label','neona-consent');
     var consentCheck=node('input');consentCheck.type='checkbox';consentCheck.required=true;
-    meetingConsent.append(consentCheck,node('span','','Разрешаю проверить время и после подтверждения передать имя, email и детали встречи пригласившему для записи в календарь.'));
+    meetingConsent.append(consentCheck,node('span','',tr('Разрешаю проверить время и после подтверждения передать имя, email и детали встречи пригласившему для записи в календарь.',"Ich willige in die Zeitprüfung und nach Bestätigung in die Weitergabe von Name, E-Mail und Termindaten an die einladende Person für den Kalendereintrag ein.","I consent to checking availability and, after confirmation, sharing my name, email and meeting details with the person who invited me for calendar booking.")));
     form.prepend(fields.date.parentElement,fields.time.parentElement,fields.timezone.parentElement,fields.format.parentElement);
     form.appendChild(meetingConsent);
     function privacyLink(hash,title){
@@ -410,19 +436,19 @@
       link.style.cssText='display:block;font:13px/1.5 system-ui;color:#155578;text-decoration:underline;margin-bottom:5px';
       return link;
     }
-    form.appendChild(privacyLink('meeting','Кто получит данные и как отменить встречу'));
-    consent.after(privacyLink('chat','Обработка данных и отзыв согласия'));
+    form.appendChild(privacyLink('meeting',tr('Кто получит данные и как отменить встречу',"Datenempfänger und Terminabsage","Who receives your data and how to cancel")));
+    consent.after(privacyLink('chat',tr('Обработка данных и отзыв согласия',"Datenverarbeitung und Widerruf","Data processing and withdrawal of consent")));
     check.addEventListener('change',function(){
       if(!check.checked && cancelActiveVoice)cancelActiveVoice();
     });
     var meetingStatus=node('p','neona-error');meetingStatus.setAttribute('role','status');
-    var checkButton=node('button','','Проверить время');checkButton.type='submit';
-    var confirmButton=node('button','','Подтвердить запись');confirmButton.type='button';confirmButton.hidden=true;
-    var cancelButton=node('button','neona-cancel','Вернуться к переписке');cancelButton.type='button';
+    var checkButton=node('button','',tr('Проверить время',"Zeit prüfen","Check availability"));checkButton.type='submit';
+    var confirmButton=node('button','',tr('Подтвердить запись',"Termin bestätigen","Confirm booking"));confirmButton.type='button';confirmButton.hidden=true;
+    var cancelButton=node('button','neona-cancel',tr('Вернуться к переписке',"Zurück zum Chat","Back to chat"));cancelButton.type='button';
     form.append(meetingStatus,checkButton,confirmButton,cancelButton);
-    booking.append(bookTitle,node('p','','30 минут · с 10:00 до 20:00 МСК. Выберите время в своём часовом поясе минимум за час, в пределах 30 дней.'),form);
+    booking.append(bookTitle,node('p','',tr('30 минут · с 10:00 до 20:00 МСК. Выберите время в своём часовом поясе минимум за час, в пределах 30 дней.',"30 Minuten · 10–20 Uhr Moskauer Zeit. In Ihrer Zeitzone mindestens eine Stunde und höchstens 30 Tage im Voraus wählen.","30 minutes · 10 am to 8 pm Moscow time. Select a time in your time zone at least an hour ahead and within 30 days.")),form);
     panel.append(head,log,booking,foot);
-    var open = node('button', 'neona-open', '💬 Поговорить с Неоной');
+    var open = node('button', 'neona-open', tr('💬 Поговорить с Неоной',"💬 Mit Neona sprechen","💬 Talk to Neona"));
     open.id = 'neona-w-open'; open.type = 'button';
     open.setAttribute('aria-controls','neona-chat-panel');
     open.setAttribute('aria-expanded','false');
@@ -452,34 +478,34 @@
     function finishVoiceUi(){
       voiceBusy=false;
       mic.disabled=false;
-      mic.textContent='🎙 Голос';
+      mic.textContent=tr('🎙 Голос',"🎙 Sprache","🎙 Voice");
       mic.classList.remove('recording');
-      mic.setAttribute('aria-label','Записать голосовой вопрос Неоне');
+      mic.setAttribute('aria-label',tr('Записать голосовой вопрос Неоне',"Frage aufnehmen","Record a question for Neona"));
       cancelVoice.hidden=true;
       if(!busy)send.disabled=false;
     }
     function stopRecording(shouldCancel){
       if(!recorder||recorder.state==='inactive'){
-        if(shouldCancel && speechAbort){speechAbort.abort();speechAbort=null;voiceState('Распознавание отменено.');finishVoiceUi();}
+        if(shouldCancel && speechAbort){speechAbort.abort();speechAbort=null;voiceState(tr('Распознавание отменено.',"Erkennung abgebrochen.","Transcription cancelled."));finishVoiceUi();}
         return;
       }
       cancelled=!!shouldCancel;
       try{recorder.stop();}catch(_){stopTracks();finishVoiceUi();}
-      if(!shouldCancel){voiceState('Расшифровываю запись...');mic.disabled=true;}
+      if(!shouldCancel){voiceState(tr('Расшифровываю запись...',"Aufnahme wird transkribiert …","Transcribing recording…"));mic.disabled=true;}
     }
     cancelActiveVoice=function(){stopRecording(true);stopTracks();};
     async function startVoice(){
       if(voiceBusy||busy)return;
       if(!check.checked){
-        ui.err.textContent='Отметьте согласие на обработку голосового сообщения.';
+        ui.err.textContent=tr('Отметьте согласие на обработку голосового сообщения.',"Bitte der Sprachverarbeitung zustimmen.","Please consent to voice processing.");
         check.focus();return;
       }
       if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof window.MediaRecorder==='undefined'){
-        voiceState('В этом браузере запись не поддерживается. Используйте Chrome или Safari с доступом к микрофону.',true);return;
+        voiceState(tr('В этом браузере запись не поддерживается. Используйте Chrome или Safari с доступом к микрофону.',"Aufnahme nicht unterstützt. Chrome oder Safari mit Mikrofonzugriff verwenden.","Recording unavailable. Use Chrome or Safari with microphone access."),true);return;
       }
       var preferred=['audio/webm;codecs=opus','audio/mp4','audio/webm','audio/ogg'];
       var selected=preferred.find(function(t){return MediaRecorder.isTypeSupported(t);});
-      if(!selected){voiceState('Браузер не поддерживает доступный формат записи.',true);return;}
+      if(!selected){voiceState(tr('Браузер не поддерживает доступный формат записи.',"Aufnahmeformat nicht unterstützt.","Unsupported recording format."),true);return;}
       ui.err.textContent='';
       voiceBusy=true;
       mic.disabled=true;
@@ -498,16 +524,16 @@
         recorder=new MediaRecorder(stream,{mimeType:selected,audioBitsPerSecond:32000});
         recorder.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data);};
         recorder.onerror=function(){
-          cancelled=true;stopTracks();voiceState('Ошибка записи. Попробуйте ещё раз.',true);finishVoiceUi();
+          cancelled=true;stopTracks();voiceState(tr('Ошибка записи. Попробуйте ещё раз.',"Aufnahmefehler. Erneut versuchen.","Recording failed. Try again."),true);finishVoiceUi();
         };
         recorder.onstop=async function(){
           stopTracks();
           recorder=null;
-          if(cancelled||!check.checked){voiceState('Запись отменена.');finishVoiceUi();return;}
+          if(cancelled||!check.checked){voiceState(tr('Запись отменена.',"Aufnahme abgebrochen.","Recording cancelled."));finishVoiceUi();return;}
           var blob=new Blob(chunks,{type:mime});
           chunks=[];
           if(blob.size<512||blob.size>1500000){
-            voiceState('Запись слишком короткая или длинная. Допустимо до 30 секунд.',true);
+            voiceState(tr('Запись слишком короткая или длинная. Допустимо до 30 секунд.',"Aufnahme zu kurz oder zu lang. Höchstens 30 Sekunden.","Recording too short or too long. Maximum 30 seconds."),true);
             finishVoiceUi();return;
           }
           mic.disabled=true;
@@ -523,33 +549,33 @@
               });
               data=await response.json();
             } finally {clearTimeout(timeout);}
-            if(!response.ok||!data.text)throw new Error(data.error||'Речь не распознана.');
+            if(!response.ok||!data.text)throw new Error(data.error||tr('Речь не распознана.',"Sprache nicht erkannt.","Speech not recognised."));
             var prefix=input.value.trim();
             input.value=(prefix?prefix+' ':'')+data.text;
             input.value=input.value.slice(0,input.maxLength);
-            voiceState('Готово! Проверьте текст и нажмите «Отправить».');
+            voiceState(tr('Готово! Проверьте текст и нажмите «Отправить».',"Text prüfen und auf „Senden“ klicken.","Check the text and press Send."));
             input.focus();
           }catch(e){
-            voiceState(e.name==='AbortError'?'Распознавание отменено или превысило время ожидания.':
-              (e.message||'Не удалось распознать речь.'),true);
+            voiceState(e.name==='AbortError'?tr('Распознавание отменено или превысило время ожидания.',"Erkennung abgebrochen oder Zeit abgelaufen.","Transcription cancelled or timed out."):
+              (e.message||tr('Не удалось распознать речь.',"Spracherkennung fehlgeschlagen.","Transcription failed.")),true);
           }finally{speechAbort=null;finishVoiceUi();}
         };
         recorder.start();
         startedAt=Date.now();
-        mic.textContent='Стоп';
-        mic.setAttribute('aria-label','Остановить запись и расшифровать');
+        mic.textContent=tr('Стоп',"Stopp","Stop");
+        mic.setAttribute('aria-label',tr('Остановить запись и расшифровать',"Aufnahme beenden und transkribieren","Stop and transcribe"));
         mic.classList.add('recording');
         mic.disabled=false;
         cancelVoice.hidden=false;
         send.disabled=true;
-        voiceState('🟢 Идёт запись. Нажмите «Остановить». Максимум 30 секунд.');
+        voiceState(tr('🟢 Идёт запись. Нажмите «Остановить». Максимум 30 секунд.',"🟢 Aufnahme läuft. „Stopp“ drücken. Maximal 30 Sekunden.","🟢 Recording. Press Stop. Maximum 30 seconds."));
         recordTimeout=setTimeout(function(){
           if(recorder&&recorder.state==='recording')stopRecording(false);
         },30000);
       }catch(e){
         stopTracks();
-        voiceState(e.name==='NotAllowedError'?'Разрешите доступ к микрофону в браузере и попробуйте ещё раз.':
-          'Не удалось запустить микрофон.',true);
+        voiceState(e.name==='NotAllowedError'?tr('Разрешите доступ к микрофону в браузере и попробуйте ещё раз.',"Mikrofonzugriff im Browser erlauben und erneut versuchen.","Allow microphone access in your browser and retry."):
+          tr('Не удалось запустить микрофон.',"Mikrofon konnte nicht gestartet werden.","Could not start microphone."),true);
         finishVoiceUi();
       }
     }
@@ -564,7 +590,7 @@
     window.addEventListener('pagehide',function(){cancelActiveVoice();});
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof window.MediaRecorder==='undefined'){
       mic.disabled=true;
-      voiceState('На этом устройстве микрофон недоступен. Можно написать вопрос.');
+      voiceState(tr('На этом устройстве микрофон недоступен. Можно написать вопрос.',"Kein Mikrofon verfügbar. Sie können Ihre Frage schreiben.","No microphone available. Type your question instead."));
     }
     var offer='',revision=0;
     function invalidate(){
@@ -576,12 +602,12 @@
     cancelButton.addEventListener('click',hideBooking);
     form.addEventListener('submit',async function(e){
       e.preventDefault();meetingStatus.textContent='';
-      if(!consentCheck.checked){meetingStatus.textContent='Нужно согласие на организацию встречи.';return;}
+      if(!consentCheck.checked){meetingStatus.textContent=tr('Нужно согласие на организацию встречи.',"Bitte der Terminorganisation zustimmen.","Please consent to meeting arrangements.");return;}
       if(checkButton.disabled||confirmButton.disabled)return;var version=revision;checkButton.disabled=true;
       confirmButton.hidden=true;offer='';
       try {
         await ensureIdentity();
-        if(!consentCheck.checked){meetingStatus.textContent='Согласие отозвано.';return;}
+        if(!consentCheck.checked){meetingStatus.textContent=tr('Согласие отозвано.',"Einwilligung widerrufen.","Consent withdrawn.");return;}
         var payload={action:'check',session:session,form:{
           name:fields.name.value.trim(),email:fields.email.value.trim(),
           date:fields.date.value,time:fields.time.value,
@@ -590,30 +616,30 @@
         var response=await fetch(APPOINTMENT,{method:'POST',mode:'cors',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         var data=await response.json();
         if(version!==revision)return;
-        if(!response.ok||!data.offer)throw Error(data.error||'Календарь пока недоступен.');
+        if(!response.ok||!data.offer)throw Error(data.error||tr('Календарь пока недоступен.',"Kalender derzeit nicht verfügbar.","Calendar currently unavailable."));
         offer=data.offer;
         meetingStatus.style.color='#145628';
-        meetingStatus.textContent='Время свободно. '+data.owner_name+' · '+data.slot+' · '+fields.format.value+'. Подтвердите запись.';checkButton.hidden=true;
+        meetingStatus.textContent=tr('Время свободно. ',"Termin frei. ","Time available. ")+data.owner_name+' · '+data.slot+' · '+fields.format.value+tr('. Подтвердите запись.',". Bitte Termin bestätigen.",". Please confirm the booking.");checkButton.hidden=true;
         confirmButton.hidden=false;
-      }catch(e){meetingStatus.style.color='#a12626';meetingStatus.textContent=e.message||'Не удалось проверить время.';}
+      }catch(e){meetingStatus.style.color='#a12626';meetingStatus.textContent=e.message||tr('Не удалось проверить время.',"Zeitprüfung fehlgeschlagen.","Could not check availability.");}
       finally{checkButton.disabled=false;if(version===revision)meetingStatus.scrollIntoView({block:'nearest'});}
     });
     confirmButton.addEventListener('click',async function(){
       if(!offer||!consentCheck.checked||confirmButton.disabled)return;
       Array.from(form.elements).forEach(function(e){e.disabled=true;});
-      confirmButton.disabled=true;meetingStatus.textContent='Записываю встречу...';
+      confirmButton.disabled=true;meetingStatus.textContent=tr('Записываю встречу...',"Termin wird eingetragen …","Booking your meeting…");
       try{
         await ensureIdentity();
-        if(!consentCheck.checked){meetingStatus.textContent='Согласие отозвано.';return;}
+        if(!consentCheck.checked){meetingStatus.textContent=tr('Согласие отозвано.',"Einwilligung widerrufen.","Consent withdrawn.");return;}
         var response=await fetch(APPOINTMENT,{method:'POST',mode:'cors',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'confirm',session:session,offer:offer,consent:true})});
         var data=await response.json();
-        if(!response.ok||!data.booked)throw Error(data.error||'Нет подтверждения календаря.');
-        var message='Встреча подтверждена. Ваш собеседник — '+data.owner_name+'. '+data.slot+'. Формат: '+data.format+'. Запись внесена в календарь.';
+        if(!response.ok||!data.booked)throw Error(data.error||tr('Нет подтверждения календаря.',"Keine Kalenderbestätigung.","No calendar confirmation."));
+        var message=responseText('Встреча подтверждена. Ваш собеседник — ',"Termin bestätigt. Sie sprechen mit ","Meeting confirmed. Your host is ")+data.owner_name+'. '+data.slot+responseText('. Формат: ',". Format ",". Format ")+data.format+responseText('. Запись внесена в календарь.',". Termin im Kalender eingetragen.",". Added to the calendar.");
         form.reset();hideBooking();addMessage('assistant',message);
-      }catch(e){invalidate();meetingStatus.style.color='#a12626';meetingStatus.textContent=e.message||'Не удалось получить подтверждение. Перед повтором уточните запись у организатора.';}
+      }catch(e){invalidate();meetingStatus.style.color='#a12626';meetingStatus.textContent=e.message||tr('Не удалось получить подтверждение. Перед повтором уточните запись у организатора.',"Bestätigung fehlt. Bitte vor einem erneuten Versuch beim Gastgeber nachfragen.","No confirmation received. Check with the host before retrying.");}
       finally{Array.from(form.elements).forEach(function(e){e.disabled=false;});}
     });
-    addMessage('assistant', 'Здравствуйте! Я Неона, ИИ-секретарь-референт Агентства W. Могу рассказать, как наша команда освобождает время для важных дел, и помочь организовать встречу.');
+    addMessage('assistant', tr('Здравствуйте! Я Неона, ИИ-секретарь-референт Агентства W. Могу рассказать, как наша команда освобождает время для важных дел, и помочь организовать встречу.',"Hallo! Ich bin Neona, die KI-Assistentin der Agentur W. Ich erkläre, wie unser Team Ihnen Zeit für Wichtiges verschafft, und helfe bei der Terminvereinbarung.","Hello! I’m Neona, Agency W’s AI assistant. I can explain how our team frees up time for what matters and help arrange a meeting."));
     open.addEventListener('click',function(){panel.hidden?openChat():closeChat();});
     close.addEventListener('click',closeChat);
     document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!panel.hidden)closeChat();});
@@ -621,16 +647,16 @@
     input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage();}});
     ensureIdentity().catch(function(){
       if(referralCode()){
-        const warn=node('p','','Не удалось подтвердить приглашение. Проверьте ссылку перед записью.');
+        const warn=node('p','',tr('Не удалось подтвердить приглашение. Проверьте ссылку перед записью.',"Einladung nicht bestätigt. Bitte vor der Buchung den Link prüfen.","Invitation unverified. Check the link before booking."));
         warn.style.cssText='padding:12px 20px;text-align:center;color:#ffdf99';
         document.querySelector('main')?.prepend(warn);
       }
     });
     if (document.getElementById('result')) {
       var box = node('div', 'neona-result-box');
-      var heading = node('strong', '', 'Хотите вернуть часть этих часов?');
-      var text = node('p', '', 'Спросите Неону, какие задачи вы можете делегировать ИИ. Бесплатно и без регистрации.');
-      var button = node('button', '', '💬 Поговорить с Неоной');
+      var heading = node('strong', '', tr('Хотите вернуть часть этих часов?',"Möchten Sie Zeit zurückgewinnen?","Would you like some of those hours back?"));
+      var text = node('p', '', tr('Спросите Неону, какие задачи вы можете делегировать ИИ. Бесплатно и без регистрации.',"Fragen Sie Neona, welche Aufgaben KI übernehmen kann. Kostenlos ohne Registrierung.","Ask Neona what AI can take over. Free, no registration."));
+      var button = node('button', '', tr('💬 Поговорить с Неоной',"💬 Mit Neona sprechen","💬 Talk to Neona"));
       button.type='button';button.addEventListener('click',openChat);
       box.append(heading,text,button);
       var result = document.getElementById('result');
@@ -641,16 +667,17 @@
   async function sendMessage() {
     if (!ui || busy || voiceBusy) return;
     var msg = ui.input.value.trim();
-    if (!msg) { ui.err.textContent='Напишите вопрос.'; return; }
-    if (!ui.consent.checked) { ui.err.textContent='Для ответа нужно согласие на обработку сообщения.'; return; }
+    if (!msg) { ui.err.textContent=tr('Напишите вопрос.',"Bitte eine Frage eingeben.","Please enter a question."); return; }
+    if (!ui.consent.checked) { ui.err.textContent=tr('Для ответа нужно согласие на обработку сообщения.',"Bitte der Verarbeitung der Nachricht zustimmen.","Please consent to message processing."); return; }
     ui.err.textContent='';
-    busy=true;ui.send.disabled=true;ui.send.textContent='Отвечаю...';
+    busy=true;ui.send.disabled=true;ui.send.textContent=tr('Отвечаю...',"Ich antworte …","Replying…");
     if(window.matchMedia?.('(pointer:coarse)').matches)ui.input.blur();
     addMessage('user',msg);ui.input.value='';
     var requestRevision=chatRevision;
     var context=history.slice(-8);
+    replyLang=guess(msg);
     if(bookingIntent(msg,ui.log.children[ui.log.children.length-2]?.textContent||'')){
-      busy=false;ui.send.disabled=false;ui.send.textContent='Отправить';
+      busy=false;ui.send.disabled=false;ui.send.textContent=tr('Отправить',"Senden","Send");
       showBooking(msg);return;
     }
     try {
@@ -661,25 +688,30 @@
         await ensureIdentity();
         if(!ui.consent.checked){ui.input.value=msg;return;}
         response=await fetch(API,{method:'POST',mode:'cors',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-          message:msg,history:context,session:session,ref:referralCode(),calc:calculatedTime()
+          ...localizedRequest(msg,context),session:session,ref:referralCode(),calc:calculatedTime()
         }),signal:ctrl.signal});
       } finally {clearTimeout(timer);}
       var data=await response.json();
-      if(!response.ok||!data.reply)throw Error(data.error||'Не удалось получить ответ.');
+      if(!response.ok||!data.reply)throw Error(data.error||tr('Не удалось получить ответ.',"Keine Antwort erhalten.","No reply received."));
       if(data.session) session=data.session;
       // The calendar identity remains the one returned by the verification request.
       // A delayed reply may update history, but must not switch a reopened chat to booking.
+      if(replyLang!=='ru'){
+        data.reply=data.reply.replace(/Хотите договориться о встрече[?]$/,responseText('','Möchten Sie einen Termin vereinbaren?','Would you like to arrange a meeting?'));
+        if(/(?:I (?:have |’ve )?(?:booked|scheduled)|(?:meeting|appointment) (?:is |has been )?(?:confirmed|booked)|Termin.{0,30}(?:gebucht|bestätigt|eingetragen)|ich habe.{0,20}Termin.{0,30}vereinbart)/i.test(data.reply))
+          data.reply=responseText('','Eine Buchung ist erst nach der Bestätigung im Kalender gültig. Bitte nutzen Sie die Schaltfläche für Online-Treffen.','A booking requires calendar confirmation. Please use the online meeting button.');
+      }
       if(requestRevision===chatRevision && !ui.panel.hidden && data.reply.includes('Нажмите «Записаться на встречу»')){showBooking(msg);return;}
       if(/офф?лайн|очно или|передам|придут все детали|встреч[ау].{0,30}(?:подтверждена|назначена|записана|передан)|записал[аи]? вас|записаться на встречу»/i.test(data.reply))
-        data.reply='Встречи проходят онлайн в Zoom, Telegram или WhatsApp. Чтобы выбрать удобное время и проверить календарь, нажмите «Онлайн-встреча».';
+        data.reply=responseText('Встречи проходят онлайн в Zoom, Telegram или WhatsApp. Чтобы выбрать удобное время и проверить календарь, нажмите «Онлайн-встреча».',"Treffen finden online über Zoom, Telegram oder WhatsApp statt. Mit der Schaltfläche für Online-Treffen können Sie eine Zeit wählen und den Kalender prüfen.","Meetings take place online via Zoom, Telegram or WhatsApp. Use the online meeting button to choose a time and check the calendar.");
       addMessage('assistant',data.reply);
       history.push({role:'user',content:msg},{role:'assistant',content:data.reply});
       history=history.slice(-8);
     } catch(e) {
-      addMessage('assistant','Неона пока не может ответить. Можно попробовать ещё раз или связаться с Агентством по ссылке ниже.');
-      ui.err.textContent=e.name==='AbortError'?'Ответ занял слишком много времени.':(e.message||'Ошибка связи.');
+      addMessage('assistant',responseText('Неона пока не может ответить. Можно попробовать ещё раз или связаться с Агентством по ссылке ниже.',"Ich kann gerade nicht antworten. Versuchen Sie es erneut oder kontaktieren Sie die Agentur über den Link unten.","I can’t reply right now. Please try again or contact the agency below."));
+      ui.err.textContent=e.name==='AbortError'?responseText('Ответ занял слишком много времени.',"Zeitüberschreitung.","Response timed out."):((replyLang==='ru'&&e.message)||responseText('Ошибка связи.',"Verbindungsfehler.","Connection error."));
     } finally {
-      busy=false;ui.send.disabled=false;ui.send.textContent='Отправить';if(!ui.panel.hidden&&ui.booking.hidden&&window.matchMedia?.('(pointer:fine)').matches)ui.input.focus({preventScroll:true});
+      busy=false;ui.send.disabled=false;ui.send.textContent=tr('Отправить',"Senden","Send");if(!ui.panel.hidden&&ui.booking.hidden&&window.matchMedia?.('(pointer:fine)').matches)ui.input.focus({preventScroll:true});
     }
   }
   if (document.readyState==='loading')document.addEventListener('DOMContentLoaded',build,{once:true});

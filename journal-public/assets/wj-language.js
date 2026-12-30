@@ -32,8 +32,8 @@
   const a=panel.querySelectorAll('a');
   if(a.length>=2){a[0].textContent=de?'Über VK schreiben':'Contact via VK';a[1].textContent=de?'Zeitrechner (RU)':'Time calculator (RU)'}
   const note=panel.querySelector('.reader-note');
-  if(note)note.textContent=de?'Der Chat mit Neona ist auf Russisch verfügbar. Das Magazin ist kostenlos.':'Neona’s chat is available in Russian. The magazine is free.';
+  if(note)note.textContent=de?'Neona antwortet in der Sprache Ihrer Nachricht. Das Magazin ist kostenlos.':'Neona replies in the language you write in. The magazine is free.';
  }
- const localize=()=>{const btn=document.querySelector('.neona-open');if(!btn)return false;btn.textContent=de?'Mit Neona sprechen (RU)':'Talk to Neona (RU)';return true};
+ const localize=()=>{const btn=document.querySelector('.neona-open');if(!btn)return false;btn.textContent=de?'Mit Neona sprechen':'Talk to Neona';return true};
  if(!localize()){const observer=new MutationObserver(()=>{if(localize())observer.disconnect()});observer.observe(document.body,{childList:true,subtree:true});setTimeout(()=>observer.disconnect(),20000)}
 })();
