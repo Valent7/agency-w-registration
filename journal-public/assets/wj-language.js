@@ -1,4 +1,15 @@
 (function(){
+ const shelf=document.getElementById('books');
+ if(shelf && location.hash==='#books'){
+   let active=true;
+   const stop=()=>{active=false};
+   for(const event of ['wheel','touchstart','keydown','pointerdown'])window.addEventListener(event,stop,{once:true,passive:true});
+   const align=()=>{if(active&&location.hash==='#books')shelf.scrollIntoView({block:'start',behavior:'instant'})};
+   requestAnimationFrame(align);
+   window.addEventListener('load',()=>requestAnimationFrame(align),{once:true});
+   setTimeout(align,700);
+   setTimeout(align,1900);
+ }
  const lang=document.documentElement.lang;
  function sync(){
   document.querySelectorAll('.wj-langs a').forEach(a=>{
