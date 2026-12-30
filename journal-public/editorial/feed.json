@@ -8,7 +8,17 @@
       "category": "Рождественские истории",
       "summary": "— Неона, а ты можешь попросить у Деда Мороза не игрушку, а два часа для мамы?",
       "url": "editorial/kak-iskusstvennyy-intellekt-poveril-v-deda-moroza.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/kak-iskusstvennyy-intellekt-poveril-v-deda-moroza-de.html",
+        "title": "Wie eine KI an Väterchen Frost glauben lernte",
+        "summary": "„Neona, kannst du Väterchen Frost um zwei Stunden für Mama bitten?“ Als Neona eine Aufgabenliste vorschlug, seufzte Mascha. „Du bist genau wie Mama."
+      },
+      "en": {
+        "url": "editorial/kak-iskusstvennyy-intellekt-poveril-v-deda-moroza-en.html",
+        "title": "How AI came to believe in Father Frost",
+        "summary": "“Neona, could you ask Father Frost for two hours for Mum?” When Neona suggested a task list, Masha sighed. “You’re just like Mum."
+      }
     },
     {
       "slug": "chelovek-kotoryy-kupil-sebe-chetverg",
@@ -17,7 +27,17 @@
       "category": "Рождественские истории",
       "summary": "— Мне нужен четверг. Целиком. И чтобы ни одного человека! — Миллионер думал, что купил время. Но кто-то забыл предупредить его о главном условии.",
       "url": "editorial/chelovek-kotoryy-kupil-sebe-chetverg.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/chelovek-kotoryy-kupil-sebe-chetverg-de.html",
+        "title": "Der Mann, der sich einen Donnerstag kaufte",
+        "summary": "Arkadi Petrowitsch kaufte beim Uhrmacher einen ungestörten Donnerstag. Kein Wecker."
+      },
+      "en": {
+        "url": "editorial/chelovek-kotoryy-kupil-sebe-chetverg-en.html",
+        "title": "The man who bought himself a Thursday",
+        "summary": "Arkady bought an uninterrupted Thursday from a watchmaker. No alarm."
+      }
     },
     {
       "slug": "angel-hranitel-podal-zayavlenie-ob-uvolnenii",
@@ -26,7 +46,17 @@
       "category": "Рождественские истории",
       "summary": "— Прошу освободить меня от обязанностей ангела-хранителя. Причина: подопечная не имеет свободного времени для спасения.",
       "url": "editorial/angel-hranitel-podal-zayavlenie-ob-uvolnenii.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/angel-hranitel-podal-zayavlenie-ob-uvolnenii-de.html",
+        "title": "Ein Schutzengel reicht die Kündigung ein",
+        "summary": "Timofei verschaffte Olga ein paar Minuten, damit sie auf dem Glatteis nicht rennen musste. Begeistert schickte sie noch einen Bericht ab."
+      },
+      "en": {
+        "url": "editorial/angel-hranitel-podal-zayavlenie-ob-uvolnenii-en.html",
+        "title": "A guardian angel hands in his notice",
+        "summary": "Timofei gave Olga a few spare minutes so she wouldn’t have to run across the ice. Delighted, she sent another report."
+      }
     },
     {
       "slug": "ded-moroz-predyavlyaet-pasport",
@@ -35,7 +65,17 @@
       "category": "Рождественские истории",
       "summary": "— Фамилия? — Мороз. — Имя? — Дед. — Так и запишем? — А вы позовите детей, они меня узнают!",
       "url": "editorial/ded-moroz-predyavlyaet-pasport.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/ded-moroz-predyavlyaet-pasport-de.html",
+        "title": "Väterchen Frost zeigt seinen Pass",
+        "summary": "Der Grenzbeamte blickte von einem weißen Bart zum anderen. „Sind Sie vielleicht ein und dieselbe Person?“"
+      },
+      "en": {
+        "url": "editorial/ded-moroz-predyavlyaet-pasport-en.html",
+        "title": "Father Frost shows his passport",
+        "summary": "The border officer looked from one white beard to the other. “Could you be the same person?”"
+      }
     },
     {
       "slug": "rozhdestvo-kotoroe-obedinyaet-mir",
@@ -44,7 +84,17 @@
       "category": "Рождественские истории",
       "summary": "— Бабушка, а почему у нас на одну тарелку больше? — Потому что Рождество не умеет считать гостей заранее.",
       "url": "editorial/rozhdestvo-kotoroe-obedinyaet-mir.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/rozhdestvo-kotoroe-obedinyaet-mir-de.html",
+        "title": "Ein Fest, das Menschen verbindet",
+        "summary": "Marta zählte die Teller. Einer war übrig."
+      },
+      "en": {
+        "url": "editorial/rozhdestvo-kotoroe-obedinyaet-mir-en.html",
+        "title": "A Christmas that brings people together",
+        "summary": "Marta counted the plates. One extra."
+      }
     },
     {
       "slug": "marsiane-otmenili-rozhdestvo",
@@ -53,7 +103,17 @@
       "category": "Рождественские истории",
       "summary": "— Командир, у землян на ёлках растут яблоки. А у одной девочки — булочки!",
       "url": "editorial/marsiane-otmenili-rozhdestvo.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/marsiane-otmenili-rozhdestvo-de.html",
+        "title": "Die Marsmenschen sagen Weihnachten ab",
+        "summary": "„Wir sind gekommen, um euch von diesem Fest zu befreien“, verkündete der Kommandant. Lisa öffnete die Tür weiter."
+      },
+      "en": {
+        "url": "editorial/marsiane-otmenili-rozhdestvo-en.html",
+        "title": "The Martians cancel Christmas",
+        "summary": "“We’ve come to liberate you from this holiday,” the commander announced. Lisa opened the door wider."
+      }
     },
     {
       "slug": "pochemu-na-elke-rastut-yabloki",
@@ -62,7 +122,17 @@
       "category": "Рождественские истории",
       "summary": "— Мам, а это яблоко можно съесть? — Сначала повесь. Съешь после Рождества. — А если я его повешу уже надкусанным?",
       "url": "editorial/pochemu-na-elke-rastut-yabloki.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/pochemu-na-elke-rastut-yabloki-de.html",
+        "title": "Warum wachsen Äpfel am Weihnachtsbaum?",
+        "summary": "Lisa suchte den kleinsten Apfel mit dem krummen Stiel aus. Er sollte am Fenster hängen."
+      },
+      "en": {
+        "url": "editorial/pochemu-na-elke-rastut-yabloki-en.html",
+        "title": "Why do apples grow on Christmas trees?",
+        "summary": "Lisa chose the tiniest apple, the one with the crooked stalk. She wanted it by the window."
+      }
     },
     {
       "slug": "babushka-a-tvoe-seychas-eshche-dolgo",
@@ -71,7 +141,17 @@
       "category": "Рождественские истории",
       "summary": "Лена обещала внучке целый вечер. В холодильнике с утра лежало имбирное тесто, а на столе дожидалась своего часа новая формочка в виде звезды.",
       "url": "editorial/babushka-a-tvoe-seychas-eshche-dolgo.html",
-      "origin": "editorial_plan"
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/babushka-a-tvoe-seychas-eshche-dolgo-de.html",
+        "title": "Oma, wie lange dauert dein „gleich“ noch?",
+        "summary": "Lena hatte ihrer Enkelin den ganzen Abend versprochen. Der Lebkuchenteig lag bereit."
+      },
+      "en": {
+        "url": "editorial/babushka-a-tvoe-seychas-eshche-dolgo-en.html",
+        "title": "Grandma, how long is “in a minute”?",
+        "summary": "Lena had promised her granddaughter the whole evening. The gingerbread dough was ready."
+      }
     },
     {
       "slug": "studiya-kontent-kogda-idei-ozhivayut",
@@ -80,7 +160,17 @@
       "category": "Новости Агентства W",
       "date": "2026-11-18",
       "url": "editorial/studiya-kontent-kogda-idei-ozhivayut.html",
-      "origin": "director_submitted_and_approved"
+      "origin": "director_submitted_and_approved",
+      "de": {
+        "url": "editorial/studiya-kontent-kogda-idei-ozhivayut-de.html",
+        "title": "Wenn Ideen lebendig werden",
+        "summary": "Wollten Sie schon einmal Regie führen? In unserem Content-Studio beginnt ein Film mit einer Stimme."
+      },
+      "en": {
+        "url": "editorial/studiya-kontent-kogda-idei-ozhivayut-en.html",
+        "title": "When ideas come alive",
+        "summary": "Have you ever wanted to direct a film? In our Content Studio a film starts with a voice."
+      }
     },
     {
       "slug": "kak-ponyat-kuda-uhodit-vremya",
@@ -89,7 +179,17 @@
       "category": "Время и жизнь",
       "date": "2026-11-11",
       "url": "editorial/kak-ponyat-kuda-uhodit-vremya.html",
-      "origin": "director_approved_draft"
+      "origin": "director_approved_draft",
+      "de": {
+        "url": "editorial/kak-ponyat-kuda-uhodit-vremya-de.html",
+        "title": "Wo bleibt unser Tag?",
+        "summary": "Stellen Sie sich vor, Sie bekämen jeden Morgen eine Handvoll goldenen Sand. Abends ist die Hand leer."
+      },
+      "en": {
+        "url": "editorial/kak-ponyat-kuda-uhodit-vremya-en.html",
+        "title": "Where does the day go?",
+        "summary": "Imagine being given a handful of golden sand every morning. By evening your hand is empty."
+      }
     }
   ]
 }
