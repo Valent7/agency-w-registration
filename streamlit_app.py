@@ -218,6 +218,20 @@ st.set_page_config(
 )
 
 
+# One process-wide sender, also safe on a manual restart without the launcher.
+@st.cache_resource(show_spinner=False)
+def _start_agency_notice_delivery() -> bool:
+    import threading
+    from agency_site_notify import run_forever
+    thread = threading.Thread(target=run_forever, name="agency-orders", daemon=True)
+    thread.start()
+    return True
+
+
+if os.environ.get("AGENCY_ORDERS_DIRECTOR_ID") and os.environ.get("AW_ORDER_LAUNCHER") != "1":
+    _start_agency_notice_delivery()
+
+
 AGENCY_W_PUBLIC_URL = "https://agency-w-web.onrender.com"
 LEGACY_STREAMLIT_HOST = "agency-w.streamlit.app"
 
@@ -8852,6 +8866,19 @@ if telegram_login_valid or remembered_data:
             main_menu_options.insert(2, "🌐 Мой сайт")
         elif st.session_state.get("main_section") == "🌐 Мой сайт":
             st.session_state["main_section"] = "☀️ День"
+        orders_tab = "📥 Заявки на сайты"
+        director_orders = (
+            str(telegram_id) == _runtime_secret("AGENCY_ORDERS_DIRECTOR_ID")
+            and is_agency_owner(int(telegram_id))
+        )
+        if director_orders:
+            main_menu_options.insert(2, orders_tab)
+            # Deep links select a view only. The session, not the URL, determines access.
+            if st.query_params.get("site_orders") == "1" and not st.session_state.get("_site_order_link_open"):
+                st.session_state["main_section"] = orders_tab
+                st.session_state["_site_order_link_open"] = True
+        elif st.session_state.get("main_section") == orders_tab:
+            st.session_state["main_section"] = "☀️ День"
         if talkback_mode:
             # Вертикальный список проще и предсказуемее читается TalkBack.
             # Значения оставляем прежними, чтобы вся существующая логика
@@ -8866,6 +8893,7 @@ if telegram_login_valid or remembered_data:
                 "🗺️ Развитие": "Развитие",
                 "👤 Профиль": "Профиль",
                 "🌐 Мой сайт": "Мой сайт",
+                orders_tab: "Заявки на сайты",
             }
             main_section = st.radio(
                 "Главное меню Агентства W",
@@ -14654,6 +14682,10 @@ if telegram_login_valid or remembered_data:
 
         elif main_section == "🗺️ Развитие":
             render_agency_development()
+
+        elif main_section == orders_tab and director_orders:
+            from agency_site_orders import render_site_orders
+            render_site_orders(telegram_id, _runtime_secret, is_agency_owner)
 
         elif main_section == "🌐 Мой сайт" and site_url:
             st.markdown("### 🌐 Мой сайт")
