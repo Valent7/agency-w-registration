@@ -136,11 +136,16 @@ def process_one(cfg: _Settings) -> int:
 
 def run_forever() -> None:
     """Автономно от сессий Streamlit. Сбой канала не прерывает работу кабинета."""
+    ready = False
     while True:
         delay = 0
         try:
             delay = process_one(_Settings.load())
+            if not ready:
+                print("AW_SITE_NOTICE ready", "standalone" if __name__ == "__main__" else "session", flush=True)
+                ready = True
         except Exception:
+            ready = False
             print("AW_SITE_NOTICE unavailable", flush=True)
         time.sleep(max(_POLL_SECONDS, delay))
 
