@@ -2523,7 +2523,7 @@ async def sync_owner_once(
     from neonia_delegation_policy import PILOT_OWNER
     from neona_inbound_draft import (
         followup_allowed, inspect_telegram_boundaries, prepare_telegram_draft,
-        process_telegram_turn, save_stop, stop_requested,
+        process_telegram_turn, save_stop, stop_requested, resume_after_manual_outgoing,
     )
 
     config = load_config(draft_only=int(owner_id) == PILOT_OWNER)
@@ -2639,6 +2639,9 @@ async def sync_owner_once(
             if director_route:
                 try:
                     state = await inspect_telegram_boundaries(config, client, entity, state)
+                    if (state or {}).get("context", {}).get("telegram_owner_paused"):
+                        latest = await client.get_messages(entity, limit=1)
+                        state = resume_after_manual_outgoing(config, state, latest[0] if latest else None, contact_id)
                 except (requests.RequestException, RuntimeError, DialogError) as exc:
                     print(f"[NeonaStable] boundary check failed: {type(exc).__name__}", flush=True)
                     record_dialog_error(stats)
@@ -2914,6 +2917,8 @@ async def sync_owner_once(
                     "owner_outgoing_scheduling_applied_id": owner_fence_id,
                     "owner_outgoing_text": owner_text[:500],
                     "telegram_owner_paused": True,
+                    "telegram_owner_pause_reason": (state_context.get("telegram_owner_pause_reason")
+                                                    if state_context.get("telegram_owner_paused") else "manual_outgoing"),
                 }
                 _save_dialog_state(
                     config,
@@ -2926,6 +2931,16 @@ async def sync_owner_once(
                 )
                 continue
 
+            if state_context.get("telegram_owner_paused"):
+                try:
+                    state = resume_after_manual_outgoing(
+                        config, state, all_recent[-1] if all_recent else None, contact_id, legacy=True,
+                    )
+                except (requests.RequestException, RuntimeError, DialogError):
+                    record_dialog_error(stats)
+                    continue
+                last_id = int(state.get("last_incoming_message_id") or 0)
+                state_context = state.get("context") or {}
             if _telegram_contact_blocked(state):
                 continue
 

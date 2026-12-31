@@ -263,6 +263,8 @@ async def inspect_telegram_boundaries(config, client, entity, state, *, after_id
     if stop_id:
         return save_stop(config, state, context, stop_id)
     if owner_fence > int(context.get("telegram_owner_resume_id") or activation):
+        if not context.get("telegram_owner_paused"):
+            context["telegram_owner_pause_reason"] = "manual_outgoing"
         context["telegram_owner_paused"] = True
         context["owner_outgoing_fence_id"] = owner_fence
     if latest_id > cursor:
@@ -377,6 +379,39 @@ async def resume_telegram_dialog(config, client, owner_id, contact_id):
     _save_attempt(config, state, {
         **context, "telegram_owner_paused": False, "telegram_owner_resume_id": baseline,
     }, last_incoming_message_id=max(baseline, int(state.get("last_incoming_message_id") or 0)))
+
+
+def resume_after_manual_outgoing(config, state, message, contact_id, *, legacy=False):
+    """Resume only a fresh private incoming after a detected owner message.
+
+    Explicit refusal, owner-only mode and booking ownership remain fences.
+    Unclassified historical pauses are never cleared automatically.
+    """
+    context = dict((state or {}).get("context") or {})
+    if not state or not context.get("telegram_owner_paused") or context.get("channel") != "telegram":
+        return state
+    if state.get("stage") != "idle" or contact_excluded(state, contact_id):
+        return state
+    if context.get("telegram_followup_mode") not in ({"allowed", None} if legacy else {"allowed"}):
+        return state
+    if (context.get("contact_stop_message_id") or context.get("owner_manual_schedule_pending_confirmation")
+            or context.get("meeting_id") or context.get("manual_retry_message_id")):
+        return state
+    fence = int(context.get("owner_outgoing_fence_id") or 0)
+    if not fence or context.get("telegram_owner_pause_reason") != "manual_outgoing":
+        return state
+    if (message is None or message.out or not message.is_private or message.sender_id != contact_id
+            or stop_requested(message.message)):
+        return state
+    mid = int(message.id)
+    previous = int(state.get("last_incoming_message_id") or 0)
+    if mid <= max(previous, fence) or str(mid) in (context.get("inbound_draft_attempts") or {}):
+        return state
+    if str(mid) in (context.get("message_processing_attempts") or {}):
+        return state
+    return _save_attempt(config, state, {
+        **context, "telegram_owner_paused": False, "telegram_owner_resume_id": fence,
+    }, last_incoming_message_id=max(previous, fence))
 
 
 def followup_allowed(state, contact_id):
