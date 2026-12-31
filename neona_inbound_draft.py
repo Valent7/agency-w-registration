@@ -275,6 +275,8 @@ async def inspect_telegram_boundaries(config, client, entity, state, *, after_id
 
 
 def save_stop(config, state, context, message_id):
+    context = dict(context)
+    context.pop("telegram_owner_pause_reason", None)
     return _save_attempt(config, state, {
         **context, "contact_dialog_closed": True, "contact_boundary": "do_not_contact",
         "contact_dialog_closed_reason": "explicit_stop", "contact_stop_message_id": message_id,
@@ -376,6 +378,7 @@ async def resume_telegram_dialog(config, client, owner_id, contact_id):
             or context.get("telegram_followup_mode") != "allowed"):
         raise core.DialogError("Возобновление этого диалога недоступно.")
     baseline = int(context["telegram_boundary_checked_id"])
+    context.pop("telegram_owner_pause_reason", None)
     _save_attempt(config, state, {
         **context, "telegram_owner_paused": False, "telegram_owner_resume_id": baseline,
     }, last_incoming_message_id=max(baseline, int(state.get("last_incoming_message_id") or 0)))
@@ -398,7 +401,8 @@ def resume_after_manual_outgoing(config, state, message, contact_id, *, legacy=F
             or context.get("meeting_id") or context.get("manual_retry_message_id")):
         return state
     fence = int(context.get("owner_outgoing_fence_id") or 0)
-    if not fence or context.get("telegram_owner_pause_reason") != "manual_outgoing":
+    if (not fence or fence <= int(context.get("telegram_owner_resume_id") or 0)
+            or context.get("telegram_owner_pause_reason") != "manual_outgoing"):
         return state
     if (message is None or message.out or not message.is_private or message.sender_id != contact_id
             or stop_requested(message.message)):
@@ -409,6 +413,7 @@ def resume_after_manual_outgoing(config, state, message, contact_id, *, legacy=F
         return state
     if str(mid) in (context.get("message_processing_attempts") or {}):
         return state
+    context.pop("telegram_owner_pause_reason", None)
     return _save_attempt(config, state, {
         **context, "telegram_owner_paused": False, "telegram_owner_resume_id": fence,
     }, last_incoming_message_id=max(previous, fence))
