@@ -1,0 +1,253 @@
+"""Offline regression for Story draft entry points. No Telegram/OpenAI/DB access."""
+import ast
+import asyncio
+from contextlib import contextmanager
+from datetime import datetime, timezone, timedelta
+import os
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import patch
+from uuid import NAMESPACE_URL, uuid5
+
+def module_defs(source, names, context):
+    tree = ast.parse(source)
+    chosen = [node for node in tree.body if
+              isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names]
+    exec(compile(ast.Module(body=chosen, type_ignores=[]), "<actual-entrypoints>", "exec"), context)
+
+class StoryTargets(unittest.TestCase):
+    def setUp(self):
+        source = globals().get("DRAFT_SOURCE") or (Path(__file__).parents[1] / "neona_story_drafts.py").read_text()
+        self.rows, self.receipts, self.calls = [], [], []
+        self.unknown = False
+        self.approved = "123"
+        self.owner = 123
+        self.now = datetime.now(timezone.utc)
+        self.items = [{"telegram_id": i, "story_id": 1, "username": "synthetic",
+                       "expire_date": (self.now + timedelta(days=1)).isoformat(), "caption": "Synthetic"}
+                      for i in range(1, 21)]
+        class ProviderHTTPError(Exception):
+            pass
+        class ProviderTimeout(Exception):
+            pass
+        class Flood(Exception):
+            pass
+        class RPC(Exception):
+            pass
+        self.ProviderHTTPError = ProviderHTTPError
+        self.Flood = Flood
+        self.reservation = "reserved"
+        self.fail = None
+        self.context = {
+            "datetime": datetime, "timezone": timezone, "asyncio": asyncio, "os": os,
+            "uuid5": uuid5, "NAMESPACE_URL": NAMESPACE_URL,
+            "storage": types.SimpleNamespace(_sb_get=self.read, _sb_post=self.write,
+                        _encrypt_json=lambda d:d, _decrypt_json=lambda d:d),
+            "DRAFT_TASK": "neona_story_prepared_reply", "TASK_TABLE": "tasks",
+            "READY_STORY_TARGET":5, "DAILY_STORY_DRAFT_CAP":10,
+            "requests":types.SimpleNamespace(HTTPError=ProviderHTTPError, Timeout=ProviderTimeout),
+            "FloodWaitError":Flood, "RPCError":RPC,
+            "_find_telegram_wait":lambda *a, **k:None, "_save_telegram_wait":lambda *a:None,
+            "load_story_reply_topics":lambda owner:{"recommendations":self.items},
+            "_eligible_story_authors":lambda owner, items:[x for x in items if x["telegram_id"] not in {1,2}],
+            "is_ad_only_caption":lambda caption:False,
+            "stored_dismissals":lambda owner:{3},
+            "_reserve":lambda *a:self.reserve(), "account_story":self.account,
+            "_public_content":self.evidence, "_generate":self.generate,
+        }
+        # Execute the entire actual module while providing network/storage import doubles.
+        # Paths exercised below are real functions; only network and account state are mocked.
+        mock_imports = {
+            "requests": self.context["requests"],
+            "telethon": types.SimpleNamespace(TelegramClient=object),
+            "telethon.errors": types.SimpleNamespace(FloodWaitError=Flood, RPCError=RPC),
+            "telethon.sessions": types.SimpleNamespace(StringSession=object),
+            "telethon.tl.functions.stories": types.SimpleNamespace(GetStoriesByIDRequest=object),
+            "telethon.tl.types": types.SimpleNamespace(InputPeerUser=object, StoryItem=object),
+            "telegram_scout_worker":self.context["storage"],
+            "story_dismissals":types.SimpleNamespace(dismissed_authors=lambda h:set(),
+                          stored_dismissals=self.context["stored_dismissals"]),
+            "neona_story_quality":types.SimpleNamespace(is_ad_only_caption=self.context["is_ad_only_caption"]),
+            "neona_story_finance":types.SimpleNamespace(account_story=self.context["account_story"],
+                          reserve_story=self.context["_reserve"]),
+            "neonia_pilot_daily":types.SimpleNamespace(TASK_TABLE="tasks",
+                          _find_telegram_wait=self.context["_find_telegram_wait"],
+                          _save_telegram_wait=self.context["_save_telegram_wait"],
+                          load_story_reply_topics=self.context["load_story_reply_topics"]),
+        }
+        ctx = {"__name__":"story_target_test_module"}
+        with patch.dict(sys.modules, mock_imports):
+            exec(compile(source,"<actual-neona-story-drafts>","exec"),ctx)
+        # Limit the doubles to external state, content/model and Telegram access.
+        for key in ("_eligible_story_authors","_public_content","_generate"):
+            ctx[key]=self.context[key]
+        self.context=ctx
+        self.delivery = types.SimpleNamespace(SEND_TASK="send", stored_replies=lambda *a:{},
+                            reply_state=lambda owner,item,receipts: item["telegram_id"] in
+                            {x["result"]["recipient"] for x in self.receipts})
+        self.ui = types.SimpleNamespace(_api_credentials=lambda:(), _load_session=lambda owner:"fake")
+        self.modules = patch.dict(sys.modules, {"neona_story_delivery":self.delivery,
+                              "telegram_stories_ui":self.ui, "marketing_audience_chat":types.SimpleNamespace(marketing_project_id=lambda owner: "fake-project")})
+        self.modules.start()
+        self.env = patch.dict(os.environ, {"NEONA_STORY_PREPARE_APPROVED_OWNER":self.approved,
+                     "NEONA_OPENAI_API_KEY":"fake_text", "NEONA_TRANSCRIPTION_OPENAI_API_KEY":"fake_audio"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.modules.stop)
+
+    def read(self, table, filters):
+        if table == "marketing_story_accounting":
+            return [{"state":"unknown"}] if self.unknown else []
+        if filters.get("task_kind") == "eq.send":
+            return self.receipts
+        if filters.get("id","").startswith("in.("):
+            ids = filters["id"][4:-1].split(",")
+            return [r for r in self.rows if r["id"] in ids]
+        return self.rows
+
+    def write(self, table, row, **kw):
+        self.rows.append(row)
+        return [row]
+
+    def reserve(self):
+        return self.reservation
+
+    @contextmanager
+    def account(self,*args):
+        before = len(self.calls)
+        try:
+            yield None
+        finally:
+            if self.fail and len(self.calls) > before:
+                self.unknown = True
+
+    async def evidence(self,session,api,item,key,usage):
+        if item["telegram_id"] == 4:
+            return None
+        return {"author":item["telegram_id"],"partial_audio":False}
+
+    def generate(self,evidence,key,usage):
+        self.calls.append(evidence["author"])
+        if self.fail:
+            exc = self.ProviderHTTPError()
+            exc.response=types.SimpleNamespace(status_code=int(self.fail))
+            raise exc
+        return {"description":"synthetic","reply":"Specific observation"}
+
+    def process(self,items=None):
+        return self.context["prepare_selected_replies"](self.owner, report_block=True,
+                              items=self.items if items is None else items)
+
+    def totals(self):
+        return self.context["daily_story_comment_totals"](self.owner, self.now, self.items)
+
+    def test_refill_until_daily_cap_unique_and_separate_delivery(self):
+        self.assertEqual(self.process(),5)
+        self.assertEqual(self.totals(),(5,0))
+        first = [r["result"]["author_id"] for r in self.rows if r["result"]["outcome"]=="prepared"]
+        self.assertTrue(set(first).isdisjoint({1,2,3,4}))
+        self.assertEqual(self.process(),0)
+        self.assertEqual(self.totals(),(5,0))
+        self.receipts = [{"result":{"recipient":a,"message_id":1000+a,"sent_at":self.now.isoformat()}}
+                         for a in first]
+        self.assertEqual(self.process(),5)
+        self.assertEqual(self.totals(),(10,5))
+        self.assertEqual(self.process(),0)
+        self.assertEqual(len(set(self.calls)),10)
+
+    def test_search_entrypoint_daily_cap_stops_before_scan(self):
+        for i in range(10):
+            self.rows.append({"id":f"old-{i}","result":{"author_id":101+i,"outcome":"prepared",
+                                                       "encrypted_draft":{"reply":"old"}}})
+        self.context["_scan_next_stories"] = lambda *a: self.assertTrue(False, "unexpected scan")
+        report = self.context["_search_and_prepare_replies"](self.owner)
+        self.assertIn("10/10", report)
+        self.assertEqual(self.calls, [])
+
+    def test_unknown_stops_before_generation(self):
+        self.unknown=True
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(self.calls,[])
+
+    def test_404_stops_and_does_not_retry_other_authors(self):
+        self.fail=404
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(len(self.calls),1)
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.totals(),(0,0))
+
+    def test_429_stops_and_does_not_retry_other_authors(self):
+        self.fail=429
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(len(self.calls),1)
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.totals(),(0,0))
+
+    def test_budget_and_owner_guard(self):
+        self.reservation="limit_reached"
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(self.calls,[])
+        with patch.dict(os.environ,{"NEONA_STORY_PREPARE_APPROVED_OWNER":"456"}):
+            with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+                self.process()
+        self.assertEqual(self.calls,[])
+
+    def test_unknown_legacy_author_blocks_without_counting_as_send(self):
+        self.rows.append({"id":"legacy-unmapped","result":{"outcome":"prepared",
+                          "encrypted_draft":{"reply":"old"}}})
+        self.assertEqual(self.totals(),(1,0))
+        with self.assertRaises(self.context["StoryPreparationUnavailable"]):
+            self.process()
+        self.assertEqual(self.calls,[])
+
+class FreeRadarTests(unittest.TestCase):
+    def test_one_bounded_free_pass_and_separate_counts(self):
+        from zoneinfo import ZoneInfo
+        source = globals().get("TOPUP_SOURCE") or (Path(__file__).parents[1] / "neonia_topup.py").read_text()
+        saved = {"recommendations": list(range(6)), "next_state": "next", "day": "2026-12-31"}
+        scanned, reports = [], []
+        totals = [3, 1]
+        @contextmanager
+        def lock(*a, **k):
+            yield
+        def scan(owner, items, cursor):
+            scanned.append(cursor)
+            saved["recommendations"] = list(range(9))
+        def channel(name, callback, day, **kw):
+            report=callback()
+            reports.append(report)
+            return report
+        fake_daily = types.SimpleNamespace(PILOT_OWNER=123, BERLIN=ZoneInfo("Europe/Berlin"),
+            _channel=channel, _run_filters=lambda *a:{}, _find_telegram_wait=lambda *a:None,
+            load_story_reply_topics=lambda owner:saved)
+        fake_drafts = types.SimpleNamespace(
+            present_story_selection=lambda owner, items:[{"draft":{}}]*min(5,len(items)),
+            available_story_pool=lambda owner,items:len(items),
+            daily_story_comment_totals=lambda *a:tuple(totals), DAILY_STORY_DRAFT_CAP=10,
+            _scan_next_stories=scan)
+        ctx={"db":types.SimpleNamespace(_sb_get=lambda *a:[]), "TABLE":"tasks",
+             "datetime":datetime,"timezone":timezone}
+        module_defs(source, {"story_watch"}, ctx)
+        with patch.dict(sys.modules,{"neonia_pilot_daily":fake_daily, "neona_story_drafts":fake_drafts,
+                        "neonia_selected_source":types.SimpleNamespace(selected_search_lock=lock)}):
+            now=datetime(2026,12,31,9,tzinfo=timezone.utc)
+            self.assertTrue(ctx["story_watch"](now))
+            self.assertEqual(scanned, ["next"])
+            self.assertEqual(reports[0], {"status":"partial","found":9,"ready":0,
+                                         "prepared_today":3,"sent_today":1})
+            totals[0]=10
+            self.assertTrue(ctx["story_watch"](now))
+            self.assertEqual(scanned, ["next"])
+
+if __name__ == "__main__":
+    unittest.main()

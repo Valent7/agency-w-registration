@@ -283,24 +283,31 @@ def story_watch(now):
 
     def scan():
         from neonia_selected_source import selected_search_lock
-        from neona_story_drafts import present_story_selection, _scan_next_stories
+        from neona_story_drafts import (present_story_selection, _scan_next_stories, available_story_pool,
+                                        daily_story_comment_totals, DAILY_STORY_DRAFT_CAP)
         with selected_search_lock(PILOT_OWNER, scope="stories"):
             _find_telegram_wait(PILOT_OWNER, datetime.now(timezone.utc))
             saved = load_story_reply_topics(PILOT_OWNER) or {}
             items = saved.get("recommendations", [])
             visible = present_story_selection(PILOT_OWNER, items)
-            if len(visible) < 5:
+            prepared_today, sent_today = daily_story_comment_totals(PILOT_OWNER, now, items)
+            pool = available_story_pool(PILOT_OWNER, items)
+            if prepared_today < DAILY_STORY_DRAFT_CAP and pool < DAILY_STORY_DRAFT_CAP:
                 cursor = saved.get("next_state") if saved.get("day") == day.isoformat() else None
                 _scan_next_stories(PILOT_OWNER, items, cursor)
                 saved = load_story_reply_topics(PILOT_OWNER) or {}
-                visible = present_story_selection(PILOT_OWNER, saved.get("recommendations", []))
+                items = saved.get("recommendations", [])
+                visible = present_story_selection(PILOT_OWNER, items)
+                pool = available_story_pool(PILOT_OWNER, items)
+                prepared_today, sent_today = daily_story_comment_totals(PILOT_OWNER, now, items)
             ready = sum(bool((v.get("draft") or {}).get("reply")) for v in visible)
-            return {"status": "completed" if len(visible) >= 5 else "partial",
-                    "found": len(visible), "ready": ready}
+            return {"status": "completed" if ready >= 5 else "partial",
+                    "found": pool, "ready": ready, "prepared_today": prepared_today, "sent_today": sent_today}
 
     report = _channel(name, scan, day, owner_id=PILOT_OWNER, slot=slot)
     print(f"[DirectorWatch] stories={report.get('status')} found={report.get('found')} "
-          f"ready={report.get('ready')} error={report.get('error')}", flush=True)
+          f"ready={report.get('ready')} prepared_today={report.get('prepared_today')} "
+          f"sent_today={report.get('sent_today')} error={report.get('error')}", flush=True)
     return True
 
 
