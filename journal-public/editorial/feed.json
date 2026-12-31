@@ -2,6 +2,25 @@
   "version": 1,
   "articles": [
     {
+      "slug": "kto-pridumal-nachinat-zhizn-s-ponedelnika-i-novogo-goda",
+      "title": "Кто придумал начинать жизнь с понедельника и нового года?",
+      "date": "2026-12-31",
+      "category": "Рождественские истории",
+      "summary": "— Бабушка, а в нашей тетради обещаний есть страница для обещаний, которые мы уже выполнили?",
+      "url": "editorial/kto-pridumal-nachinat-zhizn-s-ponedelnika-i-novogo-goda.html",
+      "origin": "editorial_plan",
+      "de": {
+        "url": "editorial/kto-pridumal-nachinat-zhizn-s-ponedelnika-i-novogo-goda-de.html",
+        "title": "Wer kam auf die Idee, montags und zu Neujahr ein neues Leben anzufangen?",
+        "summary": "„Oma, gibt es in unserem Buch der Vorsätze auch eine Seite für die Versprechen, die wir schon gehalten haben?“"
+      },
+      "en": {
+        "url": "editorial/kto-pridumal-nachinat-zhizn-s-ponedelnika-i-novogo-goda-en.html",
+        "title": "Who decided we should start a new life on Mondays and New Year's Day?",
+        "summary": "“Grandma, is there a page in our book of resolutions for promises we’ve already kept?”"
+      }
+    },
+    {
       "slug": "kak-iskusstvennyy-intellekt-poveril-v-deda-moroza",
       "title": "Как искусственный интеллект поверил в Деда Мороза",
       "date": "2026-12-30",
