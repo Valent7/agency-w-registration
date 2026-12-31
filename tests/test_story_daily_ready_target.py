@@ -101,7 +101,11 @@ class StoryTargets(unittest.TestCase):
         if table == "marketing_story_accounting":
             return [{"state":"unknown"}] if self.unknown else []
         if filters.get("task_kind") == "eq.send":
-            return self.receipts
+            self.assertIn("result->>sent_at", filters)
+            self.assertNotIn("updated_at", filters)
+            self.assertTrue(filters["result->>sent_at"].startswith("like."))
+            prefix = filters["result->>sent_at"][5:-1]
+            return [r for r in self.receipts if r["result"].get("sent_at","").startswith(prefix)]
         if filters.get("id","").startswith("in.("):
             ids = filters["id"][4:-1].split(",")
             return [r for r in self.rows if r["id"] in ids]
@@ -165,6 +169,29 @@ class StoryTargets(unittest.TestCase):
         report = self.context["_search_and_prepare_replies"](self.owner)
         self.assertIn("10/10", report)
         self.assertEqual(self.calls, [])
+
+    def test_confirmed_receipts_count_unique_authors_and_sent_day(self):
+        self.receipts = [
+            {"result":{"recipient":1,"message_id":91,"sent_at":self.now.isoformat()}},
+            {"result":{"recipient":1,"message_id":92,"sent_at":self.now.isoformat()}},
+            {"result":{"recipient":2,"message_id":0,"sent_at":self.now.isoformat()}},
+            {"result":{"recipient":3,"message_id":93,"sent_at":(self.now-timedelta(days=1)).isoformat()}},
+        ]
+        self.assertEqual(self.totals(),(0,1))
+
+    def test_receipt_crosses_local_midnight_with_z_and_dst(self):
+        for day in (datetime(2027,3,28,12,tzinfo=timezone.utc),
+                    datetime(2027,10,31,12,tzinfo=timezone.utc)):
+            from zoneinfo import ZoneInfo
+            start=day.astimezone(ZoneInfo("Europe/Berlin")).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
+            self.receipts = [
+                {"created_at":(start-timedelta(minutes=2)).isoformat(),
+                 "result":{"recipient":1,"message_id":91,"sent_at":(start+timedelta(seconds=1)).isoformat().replace("+00:00","Z")}},
+                {"result":{"recipient":2,"message_id":92,"sent_at":start.isoformat()}},
+                {"result":{"recipient":3,"message_id":93,"sent_at":(start-timedelta(seconds=1)).isoformat()}},
+                {"result":{"recipient":4,"message_id":94,"sent_at":(day+timedelta(minutes=1)).isoformat()}},
+            ]
+            self.assertEqual(self.context["daily_story_comment_totals"](self.owner,day,self.items),(0,2))
 
     def test_unknown_stops_before_generation(self):
         self.unknown=True

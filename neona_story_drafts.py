@@ -1,6 +1,6 @@
 """Prepare and cache drafts only for a saved Stories selection."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from uuid import NAMESPACE_URL, uuid5
@@ -262,9 +262,11 @@ def _daily_story_progress(owner_id, now, items=()):
     from zoneinfo import ZoneInfo
     from neona_story_delivery import SEND_TASK
 
-    local_day = now.astimezone(ZoneInfo("Europe/Berlin")).date()
-    start = now.astimezone(ZoneInfo("Europe/Berlin")).replace(
-        hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    local = now.astimezone(ZoneInfo("Europe/Berlin"))
+    local_day = local.date()
+    local_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = local_start.astimezone(timezone.utc)
+    end = (local_start + timedelta(days=1)).astimezone(timezone.utc)
     common = {"owner_telegram_id": f"eq.{int(owner_id)}", "status": "eq.Выполнено"}
     known = {_draft_id(owner_id, item): int(item["telegram_id"]) for item in items}
     authors, unresolved = set(), 0
@@ -284,18 +286,29 @@ def _daily_story_progress(owner_id, now, items=()):
         else:
             unresolved += 1
     sent = set()
-    receipts = storage._sb_get(TASK_TABLE, {
-        **common, "task_kind": f"eq.{SEND_TASK}", "updated_at": f"gte.{start.isoformat()}",
-        "select": "result",
-    })
-    for row in receipts:
-        result = row.get("result") or {}
-        sent_at = result.get("sent_at")
-        recipient = result.get("recipient")
-        if (sent_at and str(recipient or "").isdigit() and int(recipient) > 0
-                and str(result.get("message_id") or "").isdigit() and int(result["message_id"]) > 0
-                and datetime.fromisoformat(sent_at).astimezone(ZoneInfo("Europe/Berlin")).date() == local_day):
-            sent.add(int(recipient))
+    # Current receipts write UTC ISO datetimes. Match bounded UTC date prefixes,
+    # then compare parsed aware timestamps: no lexicographic timestamp ordering.
+    # This includes a prior-day pending row confirmed only after local midnight.
+    receipt_day = start.date()
+    last_utc_day = (end - timedelta(microseconds=1)).date()
+    while receipt_day <= last_utc_day:
+        receipts = storage._sb_get(TASK_TABLE, {
+            **common, "task_kind": f"eq.{SEND_TASK}", "result->>sent_at": f"like.{receipt_day.isoformat()}*",
+            "select": "result",
+        })
+        for row in receipts:
+            result = row.get("result") or {}
+            sent_at = result.get("sent_at")
+            recipient = result.get("recipient")
+            if (not sent_at or not str(recipient or "").isdigit() or int(recipient) <= 0
+                    or not str(result.get("message_id") or "").isdigit() or int(result["message_id"]) <= 0):
+                continue
+            stamp = datetime.fromisoformat(sent_at.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                raise ValueError("Story confirmation lacks an explicit time zone")
+            if start <= stamp < end and stamp <= now:
+                sent.add(int(recipient))
+        receipt_day += timedelta(days=1)
     return {"authors": authors, "unresolved": unresolved, "prepared": len(authors) + unresolved,
             "sent": len(sent), "day": local_day.isoformat()}
 
