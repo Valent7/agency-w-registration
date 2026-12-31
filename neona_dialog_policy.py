@@ -740,15 +740,15 @@ def _clear_meeting_context(context):
     return result
 
 
-def _cancel_meeting_record(config, owner_id, context) -> None:
-    """Best effort: если встреча уже записана, помечаем её отменённой."""
+def _cancel_meeting_record(config, owner_id, context) -> bool:
+    """Only acknowledge an owner-scoped cancellation confirmed by storage."""
     meeting_id = str((context or {}).get("meeting_id") or "").strip()
-    if not meeting_id:
-        return
+    if not meeting_id or getattr(config, "draft_only", False):
+        return False
     try:
         response = requests.patch(
             f"{config.supabase_url}/rest/v1/agency_meetings",
-            headers=core._headers(config, "return=minimal"),
+            headers=core._headers(config, "return=representation"),
             params={
                 "id": f"eq.{meeting_id}",
                 "owner_telegram_id": f"eq.{int(owner_id)}",
@@ -757,12 +757,20 @@ def _cancel_meeting_record(config, owner_id, context) -> None:
             timeout=20,
         )
         response.raise_for_status()
+        rows = response.json()
+        return (
+            isinstance(rows, list) and len(rows) == 1
+            and str(rows[0].get("id")) == meeting_id
+            and str(rows[0].get("owner_telegram_id")) == str(int(owner_id))
+            and rows[0].get("status") == "Отменена"
+        )
     except Exception as exc:
         print(
             "NEONA_MEETING_CANCEL_ERROR:",
-            f"{type(exc).__name__}: {exc}",
+            type(exc).__name__,
             flush=True,
         )
+        return False
 
 
 def _warmup_business_signal(text: str) -> bool:
@@ -1355,7 +1363,12 @@ def _process_message_without_memory(
 
     if stage in _SCHEDULING_STAGES and _meeting_cancel_intent(text):
         if stage == "scheduled":
-            _cancel_meeting_record(config, owner_id, context)
+            if not _cancel_meeting_record(config, owner_id, context):
+                return (
+                    "Пока не удалось подтвердить отмену в календаре. "
+                    "Проверим запись, прежде чем считать встречу отменённой.",
+                    "scheduled", True, context,
+                )
         context = _clear_meeting_context(context)
         context["meeting_cancelled_by_contact"] = True
         context["meeting_cancelled_at"] = datetime.now(core.UTC).isoformat()
@@ -1363,7 +1376,12 @@ def _process_message_without_memory(
 
     if stage in _SCHEDULING_STAGES and _short_negative(text):
         if stage == "scheduled":
-            _cancel_meeting_record(config, owner_id, context)
+            if not _cancel_meeting_record(config, owner_id, context):
+                return (
+                    "Пока не удалось подтвердить отмену в календаре. "
+                    "Проверим запись, прежде чем считать встречу отменённой.",
+                    "scheduled", True, context,
+                )
         context = _clear_meeting_context(context)
         context["meeting_declined_by_contact"] = True
         context["meeting_declined_at"] = datetime.now(core.UTC).isoformat()
@@ -1511,7 +1529,12 @@ def _process_message_without_memory(
             return _ack_without_question(text), "scheduled", True, context
 
         if _meeting_cannot_attend_intent(text):
-            _cancel_meeting_record(config, owner_id, context)
+            if not _cancel_meeting_record(config, owner_id, context):
+                return (
+                    "Пока не удалось подтвердить отмену в календаре. "
+                    "Проверим запись, прежде чем считать встречу отменённой.",
+                    "scheduled", True, context,
+                )
             context = _clear_meeting_context(context)
             context["meeting_cancelled_by_contact"] = True
             context["meeting_cancelled_at"] = datetime.now(core.UTC).isoformat()
