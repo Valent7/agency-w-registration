@@ -60,7 +60,7 @@ def upcoming_meetings(rows: list[dict], now: datetime | None = None) -> list[dic
     for row in rows or []:
         if not isinstance(row, dict):
             continue
-        if str(row.get("status") or "").strip().casefold() in INACTIVE_STATUSES:
+        if str(row.get("status") or "").strip().casefold() not in {"подтверждена", "confirmed"}:
             continue
         start = _parse_start(row.get("start_at"))
         if start is None or start < current or start.astimezone(MOSCOW).date() != today:

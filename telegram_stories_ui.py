@@ -1672,7 +1672,7 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     pilot_owner = owner_id == PILOT_OWNER
     st.markdown("### 🌿 Радар Stories Telegram")
     if pilot_owner:
-        st.caption("Неония проверяет ленту в фоне. Кнопка запускает поиск и подготовку комментариев. Отправку выбираете вы.")
+        st.caption("Неония проверяет ленту в фоне. До 5 готовых одновременно; после освобождения места можно пополнить подборку, до 10 новых авторов за день. Отправку выбираете вы.")
     else:
         st.caption("Кнопка запускает поиск и подготовку ответов через OpenAI. Подготовка платная. Стоимость зависит от модели и объёма Stories.")
     if pilot_owner:
@@ -1795,18 +1795,21 @@ def render_telegram_stories_radar(owner_id: int) -> None:
     previous = []
     if pilot_owner:
         from neona_story_delivery import send_story_reply
-        from neona_story_drafts import daily_story_comment_totals, present_story_selection
+        from neona_story_drafts import daily_story_comment_summary, present_story_selection
         try:
             recommendations = present_story_selection(owner_id, recommendations)
         except Exception as exc:
             st.error(f"Не удалось загрузить комментарии. Тип ошибки: {type(exc).__name__}.")
             return
         try:
-            prepared_count, sent_count = daily_story_comment_totals(owner_id, datetime.now(UTC))
+            prepared_count, sent_count, unresolved = daily_story_comment_summary(
+                owner_id, datetime.now(UTC), result.get("recommendations", []))
         except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError):
             st.caption("Дневной журнал комментариев временно недоступен.")
         else:
-            st.caption(f"Сегодня подготовлено · {prepared_count} · Отправлено · {sent_count}")
+            st.caption(f"Сегодня подготовлено для уникальных авторов · {prepared_count}/10 · Отправлено · {sent_count}")
+            if unresolved:
+                st.caption(f"Старые черновики без подтверждённых авторов · {unresolved}. Новая платная подготовка приостановлена до сверки.")
         with_comments = sum(bool(item["draft"].get("reply")) for item in recommendations)
         st.caption(f"Stories в работе · {len(recommendations)}/{DAILY_STORY_TARGET} · "
                    f"С комментариями · {with_comments}")
